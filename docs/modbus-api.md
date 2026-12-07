@@ -134,6 +134,9 @@ Alle Register sind 16 Bit (**int16**). „value/10" heißt: Rohwert durch 10.
 
 Mit `tools/probe_modbus.py read` lässt sich jeder Punkt in einer Minute klären.
 
+Bis diese Punkte geklärt und alle Schreib-Entitäten an einer echten Anlage geprüft sind,
+lädt die Integration nur lesende Plattformen (`MODBUS_WRITE_PLATFORMS` in `__init__.py`).
+
 | # | Frage | Annahme in der Integration |
 |---|---|---|
 | 1 | **Unit-ID** bei TCP/TLS — die Doku nennt nur die RTU-Adresse 43 | 1 (wie das Hersteller-Demo, pymodbus-Standard); in den Optionen änderbar |

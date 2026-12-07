@@ -11,13 +11,11 @@ from .cloud import CloudClient
 from .const import CONF_CONNECTION, CONNECTION_CLOUD
 from .coordinator import CloudCoordinator, ModbusCoordinator, async_create_modbus_client
 
-MODBUS_PLATFORMS = [
-    Platform.BINARY_SENSOR,
-    Platform.NUMBER,
-    Platform.SELECT,
-    Platform.SENSOR,
-    Platform.SWITCH,
-]
+MODBUS_PLATFORMS = [Platform.BINARY_SENSOR, Platform.SENSOR]
+# Vorerst nur lesen: die Schreib-Entitäten sind noch nicht an einer echten Anlage
+# geprüft (Unit-ID, Flash — „Offene Punkte" in docs/modbus-api.md). Ein Fehler träfe
+# sonst die Wärmepumpe statt das Log. Freischalten, sobald jede einzeln verifiziert ist.
+MODBUS_WRITE_PLATFORMS = [Platform.NUMBER, Platform.SELECT, Platform.SWITCH]
 # Die Cloud wird nur gelesen: Schreibzugriffe über eine undokumentierte
 # Schnittstelle sind ein Risiko, das der lokale Weg nicht hat.
 CLOUD_PLATFORMS = [Platform.BINARY_SENSOR, Platform.SENSOR]

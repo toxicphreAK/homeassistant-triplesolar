@@ -14,6 +14,7 @@ from homeassistant.helpers import entity_registry as er
 from homeassistant.util import dt as dt_util
 from pytest_homeassistant_custom_component.common import MockConfigEntry
 
+from custom_components.triplesolar import MODBUS_PLATFORMS, MODBUS_WRITE_PLATFORMS
 from custom_components.triplesolar.const import (
     CONF_CONNECTION,
     CONF_HEAT_PUMP_ID,
@@ -27,6 +28,16 @@ from custom_components.triplesolar.const import (
 from .fakes import FakeModbusServer, sample_registers
 
 pytestmark = pytest.mark.usefixtures("socket_enabled")
+
+
+@pytest.fixture
+def write_platforms():
+    """Schreib-Plattformen für den Test freischalten — ausgeliefert ist nur Lesen."""
+    with patch(
+        "custom_components.triplesolar.MODBUS_PLATFORMS",
+        [*MODBUS_PLATFORMS, *MODBUS_WRITE_PLATFORMS],
+    ):
+        yield
 
 
 @pytest.fixture
@@ -72,6 +83,19 @@ async def enable(hass: HomeAssistant, entry: MockConfigEntry, platform: str, key
     return entity_id
 
 
+async def test_modbus_is_read_only_by_default(hass: HomeAssistant, server: FakeModbusServer) -> None:
+    """Bis zur Prüfung an einer echten Anlage entsteht keine Entität, die schreibt."""
+    entry = await setup_modbus(hass, server)
+    assert entry.state is ConfigEntryState.LOADED
+    assert hass.states.get(eid(hass, "sensor", "dhw_tank_temp")).state == "45.2"
+    # Auch keine standardmäßig deaktivierten — die stünden nur in der Registry.
+    domains = {e.domain for e in er.async_entries_for_config_entry(er.async_get(hass), entry.entry_id)}
+    assert domains == {"sensor", "binary_sensor"}
+    assert not domains & set(MODBUS_WRITE_PLATFORMS)
+    assert not server.writes
+
+
+@pytest.mark.usefixtures("write_platforms")
 async def test_modbus_setup_and_states(hass: HomeAssistant, server: FakeModbusServer) -> None:
     entry = await setup_modbus(hass, server)
     assert entry.state is ConfigEntryState.LOADED
@@ -101,6 +125,7 @@ async def test_modbus_setup_and_states(hass: HomeAssistant, server: FakeModbusSe
     assert entry.state is ConfigEntryState.NOT_LOADED
 
 
+@pytest.mark.usefixtures("write_platforms")
 async def test_writes_reach_the_heat_pump(hass: HomeAssistant, server: FakeModbusServer) -> None:
     entry = await setup_modbus(hass, server)
 
@@ -139,6 +164,7 @@ async def test_writes_reach_the_heat_pump(hass: HomeAssistant, server: FakeModbu
     assert server.holding[0xB103] == 3500
 
 
+@pytest.mark.usefixtures("write_platforms")
 async def test_write_out_of_range_is_rejected(hass: HomeAssistant, server: FakeModbusServer) -> None:
     await setup_modbus(hass, server)
     with pytest.raises((HomeAssistantError, ValueError)):
@@ -166,6 +192,7 @@ async def test_unsupported_register_is_skipped(hass: HomeAssistant, server: Fake
     assert (1, 4, 0x124) not in server.requests
 
 
+@pytest.mark.usefixtures("write_platforms")
 async def test_unsupported_register_makes_entity_unavailable(
     hass: HomeAssistant, server: FakeModbusServer
 ) -> None:

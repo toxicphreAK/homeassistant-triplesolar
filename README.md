@@ -4,11 +4,11 @@ Custom-Integration für die **Triple Solar PVT-Wärmepumpe 5.0** (und 5.0 Duo), 
 
 | Weg | Quelle | Liefert | Schreibt |
 |---|---|---|---|
-| **Lokal – Modbus TLS** (empfohlen) | [Modbus-API des Herstellers](docs/modbus-api.md), ab Firmware 2026.09.01.0 | Zustände, Temperaturen, Modulation, **elektrische und thermische Leistung in W**, Verdichterstarts | Profile, Freigaben, Warmwasser-Sollwerte, Modbus-Steuerung |
+| **Lokal – Modbus TLS** (empfohlen) | [Modbus-API des Herstellers](docs/modbus-api.md), ab Firmware 2026.09.01.0 | Zustände, Temperaturen, Modulation, **elektrische und thermische Leistung in W**, Verdichterstarts | vorerst nichts (siehe unten) |
 | Lokal – Modbus TCP | dieselbe API, unverschlüsselt | dasselbe | dasselbe |
 | **Cloud – myTripleSolar** | [inoffizielle GraphQL-Schnittstelle](docs/cloud-api.md) der Web-App | Status, Temperaturen, **kWh-Zähler je Betriebsart** (Heizen/Warmwasser/Kühlen, elektrisch und thermisch) | nichts |
 
-Beide dürfen nebeneinander laufen: Modbus für die Momentanwerte und die Steuerung, die
+Beide dürfen nebeneinander laufen: Modbus für die Momentanwerte, die
 Cloud für die Energiezähler, die Modbus nicht hat. Sie erscheinen als zwei Geräte — es gibt
 keine dokumentierte Zuordnung von Cloud-ID und Hostname.
 
@@ -18,6 +18,11 @@ keine dokumentierte Zuordnung von Cloud-ID und Hostname.
 > einer echten Anlage gelaufen** — die offenen Punkte stehen in
 > [docs/modbus-api.md](docs/modbus-api.md#offene-punkte-am-laufenden-system-zu-prüfen) und
 > [docs/cloud-api.md](docs/cloud-api.md#offene-punkte); `tools/probe_*.py` klären sie.
+
+> **Vorerst nur lesend.** Die Schreib-Entitäten (Select, Number, Switch: Profile, Freigaben,
+> Sollwerte, Modbus-Steuerung) sind implementiert und getestet, aber nicht freigeschaltet,
+> solange sie nicht an einer echten Anlage geprüft sind — eine falsche Annahme (etwa die
+> Unit-ID) träfe sonst die Wärmepumpe. Sie kommen zurück, sobald jede einzeln verifiziert ist.
 
 ## Voraussetzungen
 
@@ -77,6 +82,11 @@ Anzahl Module (2 = Duo), Unit-ID (Standard 1).
 |---|---|---|
 | Sensor | Betriebszustand, Warmwasser/Heizen: Status, Modulation, Temperatur, Soll, Profil · Außen-/Raumtemperatur · je Modul: Zustand, Verdichterfrequenz, Pumpen, Quelle/Senke Vor-/Rücklauf, **elektrische Leistung**, **Wärmeleistung**, **Leistungszahl**, Verdichterstarts · **integrierte Energiezähler** (Strom, Wärme, Kälte) · aktive Meldungen (Codes als Attribut) | alles zum Kühlen, Raum-Soll, Feuchte, angeforderte Modulation |
 | Binärsensor | Störung, Warmwasser-/Heizanforderung, Warmwasserventil | Kühlanforderung, Kühlventil |
+
+Noch nicht freigeschaltet (siehe oben), im Code vorhanden:
+
+| Plattform | Entitäten | standardmäßig aus |
+|---|---|---|
 | Select | **Warmwasser-Profil**, **Heizen-Profil** (gesperrt / eco / normal / comfort) | Kühlen-Profil, Modbus-Steuerung Betriebsart |
 | Number | Warmwasser Soll / Hysterese / Modulation je Profil | Modbus-Steuerung Modulation, **Leistungsbudget (W)** |
 | Switch | Heizen, Warmwasser | Kühlen |
@@ -89,6 +99,8 @@ Home Assistant steht.
 ## Automationen
 
 ### PV-Überschuss in den Warmwasserspeicher
+
+*Braucht die Schreib-Entitäten — erst nach deren Freischaltung nutzbar.*
 
 Profil „comfort" ist die Modbus-Entsprechung von SG-Ready „bevorzugter Betrieb"
 (Regelungslogik 4.4). Voraussetzung: kein Zeitplan in myTripleSolar, der das Profil

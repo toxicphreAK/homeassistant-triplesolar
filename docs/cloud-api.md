@@ -77,6 +77,14 @@ myTripleSolar-Frontend-Bundle, Stand 10.12.2026):
 Die Integration zeigt es als Enum-Sensor „Cloud-Verbindung". Ein anderer Wert oder `null`
 ergibt den Zustand „unbekannt".
 
+`lastStatus` ist vom GraphQL-Skalar `Time` und nullable: der Zeitpunkt, zu dem die Anlage
+zuletzt ihren Zustand an die Cloud übertragen hat. Ohne `refresh: true` liefert
+`HeatPumpStatus` genau diesen Stand; bricht die Verbindung ab (SIM, offline), bleiben alle
+Werte unverändert und nur `lastStatus` verrät ihr Alter. Annahme: `Time` ist ISO 8601 mit
+Zeitzone, wie `timestamp` der `timeSeries`-Abfrage. Die Integration zeigt es als
+diagnostischen Zeitstempel-Sensor „Letzte Übertragung"; `null`, ein fehlendes Feld, ein nicht
+lesbarer String oder ein Zeitpunkt ohne Zeitzone ergeben den Zustand „unbekannt".
+
 ```graphql
 query Performance($id: String!, $from: Time!, $until: Time, $interval: Duration) {
   timeSeries(id: $id, from: $from, until: $until, interval: $interval) {

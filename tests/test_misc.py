@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import ast
 import json
+from datetime import UTC, datetime, timedelta, timezone
 from pathlib import Path
 
 import pytest
@@ -124,6 +125,39 @@ def test_connection_type_enum(raw: str | None, state: str | None) -> None:
     connection = next(d for d in CLOUD_SENSORS if d.key == "connection_type")
     assert connection.options == ["none", "wired", "wired_and_wireless", "wireless"]
     assert connection.value_fn({"status": {"connectionType": raw}}) == state
+
+
+@pytest.mark.parametrize(
+    ("raw", "expected"),
+    [
+        ("2026-12-10T09:15:00Z", datetime(2026, 12, 10, 9, 15, tzinfo=UTC)),
+        (
+            "2026-12-10T09:15:00.123+01:00",
+            datetime(2026, 12, 10, 9, 15, 0, 123000, tzinfo=timezone(timedelta(hours=1))),
+        ),
+    ],
+)
+def test_last_status_timestamp(raw: str, expected: datetime) -> None:
+    last_status = next(d for d in CLOUD_SENSORS if d.key == "last_status")
+    value = last_status.value_fn({"status": {"lastStatus": raw}})
+    assert value == expected
+    assert value.utcoffset() == expected.utcoffset()
+
+
+@pytest.mark.parametrize(
+    "status",
+    [
+        {"lastStatus": None},
+        {},
+        {"lastStatus": "gestern"},
+        {"lastStatus": "2026-02-31T09:15:00Z"},
+        {"lastStatus": "2026-12-10T09:15:00"},  # ohne Zeitzone
+        {"lastStatus": 1765358100},
+    ],
+)
+def test_last_status_unreadable(status: dict) -> None:
+    last_status = next(d for d in CLOUD_SENSORS if d.key == "last_status")
+    assert last_status.value_fn({"status": status}) is None
 
 
 def test_integrate_step_long_scan_interval() -> None:

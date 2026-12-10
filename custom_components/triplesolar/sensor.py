@@ -4,6 +4,7 @@ from __future__ import annotations
 
 from collections.abc import Callable
 from dataclasses import dataclass
+from datetime import datetime
 from enum import IntEnum
 from typing import Any
 
@@ -412,6 +413,26 @@ def _cloud_enum(
     return lambda data: v if (v := lower(data)) in options else None
 
 
+def _timestamp(fn: Callable[[dict[str, Any]], Any]) -> Callable[[dict[str, Any]], datetime | None]:
+    """GraphQL-Skalar ``Time`` (ISO 8601) als zeitzonenbehaftetes ``datetime``.
+
+    null, ein fehlendes Feld, ein nicht lesbarer String oder ein Zeitpunkt
+    ohne Zeitzone ergeben den Zustand „unbekannt" — HA lehnt bei
+    TIMESTAMP-Sensoren naive Zeitpunkte mit einem Fehler ab.
+    """
+
+    def get(data: dict[str, Any]) -> datetime | None:
+        if not isinstance(raw := fn(data), str):
+            return None
+        try:
+            parsed = dt_util.parse_datetime(raw)
+        except ValueError:  # Format passt, Datum ungültig (z. B. 31. Februar)
+            return None
+        return parsed if parsed is not None and parsed.tzinfo is not None else None
+
+    return get
+
+
 # GraphQL-Enum ``ConnectionType`` laut myTripleSolar-Frontend (docs/cloud-api.md).
 CONNECTION_TYPES = ("none", "wired", "wired_and_wireless", "wireless")
 
@@ -547,6 +568,15 @@ CLOUD_SENSORS: tuple[CloudSensorDescription, ...] = (
         value_fn=_cloud_enum(CONNECTION_TYPES, _path("connectionType")),
         device_class=SensorDeviceClass.ENUM,
         options=list(CONNECTION_TYPES),
+        entity_category=EntityCategory.DIAGNOSTIC,
+    ),
+    # Zeitpunkt, zu dem die Anlage zuletzt an die Cloud übertragen hat. Alle
+    # Cloud-Werte stammen von dort (die Integration setzt nie ``refresh: true``).
+    CloudSensorDescription(
+        key="last_status",
+        translation_key="last_status",
+        value_fn=_timestamp(_path("lastStatus")),
+        device_class=SensorDeviceClass.TIMESTAMP,
         entity_category=EntityCategory.DIAGNOSTIC,
     ),
     # Zählerstände (kWh) je Betriebsart — für das Energie-Dashboard.

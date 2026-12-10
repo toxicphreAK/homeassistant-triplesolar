@@ -71,6 +71,10 @@ abgeschotteten Netz — jeder im Segment kann dann Profile und Sollwerte schreib
 E-Mail und Passwort von myTripleSolar. Bei mehreren Anlagen im Konto wird gewählt. Abgelehnte
 Anmeldung → Home Assistant fragt nach dem neuen Passwort (Reauth).
 
+**Letzte Übertragung:** Die Cloud liefert den Stand, den die Anlage zuletzt gesendet hat.
+Bricht deren Verbindung ab (SIM, offline), bleiben alle Cloud-Werte stehen; der
+Diagnose-Sensor „Letzte Übertragung" zeigt, wie alt sie sind.
+
 **Firmware:** Den Stand der Anlage liefert nur die Cloud (Modbus hat kein Versionsregister).
 Er steht am Gerät und im Sensor „Firmware". Das Update-Entity „Firmware" vergleicht ihn alle
 12 h mit der neuesten Ausgabe der

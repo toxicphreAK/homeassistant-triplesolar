@@ -142,6 +142,7 @@ SENSORS = {
     "alerts": (("Alerts", "Meldungen"), None),
     "software_version": (("Firmware", "Firmware"), None),
     "connection_type": (("Cloud connection", "Cloud-Verbindung"), STATE_CONNECTION),
+    "last_status": (("Last sync", "Letzte Übertragung"), None),
     "sh_electric_energy": (("Heating electric energy", "Heizen Stromverbrauch"), None),
     "sh_thermal_energy": (("Heating heat produced", "Heizen Wärme erzeugt"), None),
     "dhw_electric_energy": (("Hot water electric energy", "Warmwasser Stromverbrauch"), None),

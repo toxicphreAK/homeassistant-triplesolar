@@ -15,6 +15,7 @@ from homeassistant.const import (
     STATE_ON,
     STATE_UNAVAILABLE,
     STATE_UNKNOWN,
+    EntityCategory,
 )
 from homeassistant.core import HomeAssistant
 from homeassistant.exceptions import HomeAssistantError
@@ -507,6 +508,7 @@ async def test_cloud_setup(hass: HomeAssistant) -> None:
         "id": "HP1",
         "softwareVersion": "2026.09.08.1",
         "connectionType": "WIRELESS",
+        "lastStatus": "2026-12-10T09:15:00.123+01:00",
         "alerts": [{"code": 12, "severity": "WARNING", "message": "Druck niedrig"}],
         "controller": {
             "spaceConditioning": {"heatingStatus": "ACTIVE", "isHeatingActive": True, "ambientTemp": 7.5},
@@ -550,6 +552,11 @@ async def test_cloud_setup(hass: HomeAssistant) -> None:
     assert hass.states.get(cloud("sensor", "total_thermal_energy")).state == "570.0"
     assert hass.states.get(cloud("sensor", "alerts")).state == "1"
     assert hass.states.get(cloud("sensor", "connection_type")).state == "wireless"
+    assert hass.states.get(cloud("sensor", "last_status")).state == "2026-12-10T08:15:00+00:00"
+    last_status = registry.async_get(cloud("sensor", "last_status"))
+    assert last_status.entity_category is EntityCategory.DIAGNOSTIC
+    assert last_status.disabled_by is None
+    assert hass.states.get(cloud("sensor", "last_status")).attributes["device_class"] == "timestamp"
     assert hass.states.get(cloud("binary_sensor", "heating_active")).state == "on"
     # Die Cloud ist nur lesend eingebunden.
     assert not [
@@ -698,6 +705,26 @@ async def test_cloud_unknown_connection_type(hass: HomeAssistant, connection_typ
     registry = er.async_get(hass)
     connection = registry.async_get_entity_id("sensor", DOMAIN, "cloud-HP1-connection_type")
     assert hass.states.get(connection).state == STATE_UNKNOWN
+    version = registry.async_get_entity_id("sensor", DOMAIN, "cloud-HP1-software_version")
+    assert hass.states.get(version).state == "2026.09.08.1"
+
+
+@pytest.mark.parametrize("last_status", [{"lastStatus": None}, {}, {"lastStatus": "gestern"}])
+async def test_cloud_unreadable_last_status(hass: HomeAssistant, last_status: dict) -> None:
+    # null, ein fehlendes Feld oder Unlesbares ergibt „unbekannt", die übrigen Sensoren laufen weiter.
+    entry = cloud_entry(hass)
+    status = {"id": "HP1", "softwareVersion": "2026.09.08.1", **last_status}
+    with (
+        patch("custom_components.triplesolar.CloudClient.status", AsyncMock(return_value=status)),
+        patch("custom_components.triplesolar.CloudClient.energy_totals", AsyncMock(return_value={})),
+    ):
+        assert await hass.config_entries.async_setup(entry.entry_id)
+        await hass.async_block_till_done()
+
+    assert entry.state is ConfigEntryState.LOADED
+    registry = er.async_get(hass)
+    sync = registry.async_get_entity_id("sensor", DOMAIN, "cloud-HP1-last_status")
+    assert hass.states.get(sync).state == STATE_UNKNOWN
     version = registry.async_get_entity_id("sensor", DOMAIN, "cloud-HP1-software_version")
     assert hass.states.get(version).state == "2026.09.08.1"
 

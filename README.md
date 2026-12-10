@@ -99,6 +99,17 @@ Noch nicht freigeschaltet (siehe oben), im Code vorhanden:
 | Number | Warmwasser Soll / Hysterese / Modulation je Profil | Modbus-Steuerung Modulation, **Leistungsbudget (W)** |
 | Switch | Heizen, Warmwasser | Kühlen |
 
+**Leistungsbudget und Modbus-Steuerung wirken nur, solange Home Assistant läuft.** Die
+Anlage verwirft das Leistungsbudget, wenn es nicht laufend neu geschrieben wird, und schaltet
+im Steuerungstyp „Modbus" ab, wenn 30 s lang kein Modbus-Verkehr kommt. Die Integration
+schreibt ein gesetztes Budget (> 0) deshalb alle 10 s erneut und fragt bei einer Betriebsart
+≠ aus mindestens alle 10 s die Anlage ab, unabhängig vom Abfrageintervall. Budget 0 („keine
+Grenze") und Betriebsart „aus" beenden das. Fällt Home Assistant oder die Verbindung aus,
+ist das Budget nach Ablauf (Dauer nicht dokumentiert) aufgehoben, und im Steuerungstyp
+Modbus schaltet die Anlage nach 30 s ab. Nach einem Neustart oder Neuladen der Integration
+beginnt das erst wieder, wenn Budget oder Betriebsart neu gesetzt werden — eine Automation,
+die sie setzt, sollte das auch beim Start von Home Assistant tun.
+
 Die integrierten Energiezähler (Trapezregel über die Leistung, Lücken > 10 min werden nicht
 überbrückt, Summe übersteht Neustarts) taugen für das Energie-Dashboard, wenn keine Cloud
 eingebunden ist. Mit Cloud sind deren Zähler die bessere Quelle: sie laufen auch, während
@@ -150,7 +161,8 @@ actions:
 ```
 
 Geschrieben wird nur beim Wechsel, nicht zyklisch (ob die Anlage Schreibzugriffe im Flash
-ablegt, ist offen). Die Entity-IDs hängen von der Sprache bei der Einrichtung ab.
+ablegt, ist offen). Einzige Ausnahme ist das Leistungsbudget, das der Hersteller laufend
+neu geschrieben haben will (siehe oben). Die Entity-IDs hängen von der Sprache bei der Einrichtung ab.
 
 ### § 14a gehört NICHT in Home Assistant
 
@@ -193,7 +205,8 @@ custom_components/triplesolar/
   pairing.py      mDNS-Suche, CSR erzeugen, Zertifikat holen
   cloud.py        myTripleSolar: Login/Refresh, Status, Zählerstände
   release_notes.py  Release Notes der Kennisbank lesen (neueste Firmware, Text als Markdown)
-  coordinator.py  Abruf (Modbus/Cloud), Schreiben mit Rücklesen, mDNS-Neusuche bei IP-Wechsel
+  coordinator.py  Abruf (Modbus/Cloud), Schreiben mit Rücklesen, Keep-Alive der Modbus-Steuerung,
+                  mDNS-Neusuche bei IP-Wechsel
   config_flow.py  Dialoge: Kopplung (Fortschrittsschritt), TCP, Cloud, Reauth, Optionen
   sensor.py · binary_sensor.py · select.py · number.py · switch.py · update.py · diagnostics.py
   brand/          Icon und Logo (hell/dunkel) aus dem Webauftritt von Triple Solar

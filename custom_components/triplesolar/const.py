@@ -35,6 +35,11 @@ DEFAULT_MODBUS_SCAN_S: Final = 30
 DEFAULT_CLOUD_SCAN_S: Final = 300
 MIN_MODBUS_SCAN_S: Final = 10
 MIN_CLOUD_SCAN_S: Final = 120
+# Takt des Keep-Alive bei Modbus-Steuerung: die Anlage verwirft das
+# Leistungsbudget, wenn es nicht laufend neu geschrieben wird (Timeout nicht
+# dokumentiert), und schaltet im Steuerungstyp „Modbus" nach 30 s ohne
+# Modbus-Verkehr ab. Eigener Timer, damit der Abfragetakt bei 30 s bleibt.
+CONTROL_KEEP_ALIVE_S: Final = 10
 # Release Notes der Firmware (Kennisbank): erscheinen etwa monatlich.
 RELEASE_NOTES_SCAN_S: Final = 12 * 3600
 

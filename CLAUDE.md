@@ -31,7 +31,7 @@ uv sync                                                      # .venv from uv.loc
 **`ModbusCoordinator`** (`coordinator.py`):
 - Reads blocks. On Modbus exception 2 (illegal address) it falls back to per-register reads and remembers those keys in `unsupported`.
 - On connection errors (TLS only) it rediscovers the unit's new IP via mDNS, by paired hostname, at most every 5 min, and persists the new IP into `entry.data`.
-- `async_write()` writes FC 6, reads back immediately and pushes the value into coordinator data.
+- `async_write()` writes FC 6, reads back immediately and pushes the value into coordinator data. Writes to `control_power_budget` / `control_operating_mode` start or stop the control keep-alive (see Domain constraints); writes and keep-alive ticks share a lock (a tick never re-writes a stale budget), a tick is skipped while the previous one still runs, `async_shutdown` stops the timer and cancels a running tick, and its errors are only logged, never `UpdateFailed`.
 - The options update listener reloads only when `entry.options` differs from `options_snapshot`, so data-only updates (IP change) don't reload.
 
 **`modbus.py`** is a self-written Modbus TCP/TLS client (FC 3/4/6). It deliberately avoids pymodbus because HA pins a version whose API keeps changing. TLS is mutual auth; the peer is verified by SAN against the paired hostname, not by IP.
@@ -65,4 +65,4 @@ Never edit `strings.json` or `translations/*.json` by hand. Edit the tables in `
 ## Domain constraints
 
 - § 14a EnWG power limiting is a hardware contact on the heat pump. Home Assistant only reads it and must never control it. See `docs/regelung-und-eingaenge.md`.
-- Writes should happen only on change, not cyclically. It is unknown whether the device writes values to flash.
+- Writes should happen only on change, not cyclically. It is unknown whether the device writes values to flash. The one exception is the power budget 0xB103: the manufacturer requires it to be rewritten continuously, so `ModbusCoordinator` re-writes a budget > 0 every `CONTROL_KEEP_ALIVE_S` (10 s) on its own timer. The same timer reads 0x0 while a control operating mode ≠ off is set, because in control type "Modbus" the unit switches off after 30 s without Modbus traffic. `DEFAULT_MODBUS_SCAN_S` stays 30 s.

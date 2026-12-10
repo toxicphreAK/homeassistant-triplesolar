@@ -165,6 +165,12 @@ ob ein Register fehlt.
   legt eine RS485-Kaskade (Duo) lahm.
 - **Schreibzugriffe** werden gegen den dokumentierten Bereich geprüft, bevor sie die Anlage
   erreichen, und sofort zurückgelesen.
+- **Keep-Alive der Steuerung** (siehe „Direkte Modbus-Steuerung"). Nach einem Budget > 0
+  schreibt die Integration 0xB103 alle 10 s erneut (eigener Timer, der Abfragetakt bleibt
+  30 s); ist nur eine Betriebsart ≠ aus auf 0xB101 gesetzt, liest sie stattdessen 0x0, weil
+  Lesezugriffe die Modbus-Steuerung am Leben halten. Budget 0 und Betriebsart „aus" beenden
+  den Takt. Das wirkt nur, solange Home Assistant läuft. 10 s sind eine Annahme: für das
+  Budget nennt die Doku kein Timeout.
 
 ## Offene Punkte (am laufenden System zu prüfen)
 
@@ -181,4 +187,4 @@ lädt die Integration nur lesende Plattformen (`MODBUS_WRITE_PLATFORMS` in `__in
 | 4 | **Format der Meldungscodes** 0x1–0x14 | roh als Zahl, 0 = kein Eintrag |
 | 5 | ~~Wirken **0xB101–0xB103** nur mit Steuerungstyp „Modbus-Steuerung"? Insbesondere: begrenzt das **Leistungsbudget** auch bei Heizkurve/OpenTherm?~~ **Beantwortet** (Kennisbank, 12/2026): 0xB101/0xB102 nur im Steuerungstyp Modbus, 0xB103 immer — siehe „Direkte Modbus-Steuerung" | Entitäten standardmäßig deaktiviert |
 | 6 | Überlebt ein geschriebenes Profil einen **Zeitplanwechsel** in myTripleSolar? (Zeitpläne schalten Profile) | Automationen sollten Zeitpläne in myTripleSolar abschalten oder das Profil zyklisch setzen |
-| 7 | Speichert die Anlage Schreibzugriffe im **Flash** (Verschleiß bei häufigem Schreiben)? Für **0xB103** verlangt der Hersteller zyklisches Schreiben (siehe „Direkte Modbus-Steuerung"); für die übrigen Register bleibt die Frage offen. | Automationen schreiben nur bei Zustandswechsel, nicht zyklisch |
+| 7 | Speichert die Anlage Schreibzugriffe im **Flash** (Verschleiß bei häufigem Schreiben)? Für **0xB103** verlangt der Hersteller zyklisches Schreiben (siehe „Direkte Modbus-Steuerung"); für die übrigen Register bleibt die Frage offen. | Automationen schreiben nur bei Zustandswechsel, nicht zyklisch — außer dem Leistungsbudget 0xB103, das die Integration per Keep-Alive alle 10 s neu schreibt |

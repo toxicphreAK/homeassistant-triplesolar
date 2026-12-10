@@ -2,16 +2,18 @@
 
 from __future__ import annotations
 
+import asyncio
 import logging
 import time
-from datetime import timedelta
+from datetime import datetime, timedelta
 from typing import Any
 
 from homeassistant.components import zeroconf
 from homeassistant.config_entries import ConfigEntry
 from homeassistant.const import CONF_HOST, CONF_PORT, CONF_SCAN_INTERVAL
-from homeassistant.core import HomeAssistant
+from homeassistant.core import CALLBACK_TYPE, HomeAssistant, callback
 from homeassistant.exceptions import ConfigEntryAuthFailed, HomeAssistantError
+from homeassistant.helpers.event import async_track_time_interval
 from homeassistant.helpers.update_coordinator import DataUpdateCoordinator, UpdateFailed
 
 from .cloud import CloudAuthError, CloudClient, CloudError
@@ -25,6 +27,7 @@ from .const import (
     CONF_ROOT_CA,
     CONF_UNIT_ID,
     CONNECTION_MODBUS_TLS,
+    CONTROL_KEEP_ALIVE_S,
     DEFAULT_CLOUD_SCAN_S,
     DEFAULT_MODBUS_SCAN_S,
     DEFAULT_MODULES,
@@ -35,7 +38,7 @@ from .const import (
 )
 from .modbus import ModbusClient, ModbusError, ModbusExceptionResponse, TlsCredentials, build_ssl_context
 from .pairing import MODBUS_TLS_SERVICE_TYPE, PairingError, discover_service
-from .registers import ReadBlock, Register, RegisterType, plan_reads, registers_by_key
+from .registers import OperatingMode, ReadBlock, Register, RegisterType, plan_reads, registers_by_key
 from .release_notes import Release, ReleaseNotesClient, ReleaseNotesError
 
 _LOGGER = logging.getLogger(__name__)
@@ -50,6 +53,14 @@ ILLEGAL_DATA_ADDRESS = 2
 # Frühestens so oft wird nach einem Verbindungsfehler per mDNS nach der
 # (per DHCP vielleicht umgezogenen) Adresse der gekoppelten Anlage gesucht.
 REDISCOVERY_INTERVAL_S = 300
+
+# Das einzige zyklisch geschriebene Register: der Hersteller verlangt es für
+# das Leistungsbudget. Alles andere wird nur bei Änderung geschrieben, weil
+# offen ist, ob die Anlage Schreibzugriffe im Flash ablegt.
+POWER_BUDGET_KEY = "control_power_budget"
+OPERATING_MODE_KEY = "control_operating_mode"
+# Gelesen, wenn ohne Budget nur die Modbus-Steuerung Verkehr braucht.
+KEEP_ALIVE_READ_KEY = "heat_pump_state"
 
 
 def credentials_from_entry(data: dict[str, Any]) -> TlsCredentials:
@@ -79,7 +90,11 @@ async def async_create_modbus_client(hass: HomeAssistant, data: dict[str, Any]) 
 
 
 class ModbusCoordinator(DataUpdateCoordinator[dict[str, Any]]):
-    """Liest alle dokumentierten Register, schreibt Holding-Register."""
+    """Liest alle dokumentierten Register, schreibt Holding-Register.
+
+    Nach Schreibzugriffen auf die Modbus-Steuerung hält ein eigener Timer
+    (``CONTROL_KEEP_ALIVE_S``) Budget und Steuerung bei der Anlage wach.
+    """
 
     config_entry: ConfigEntry
 
@@ -99,6 +114,17 @@ class ModbusCoordinator(DataUpdateCoordinator[dict[str, Any]]):
         self.unsupported: set[str] = set()
         self._blocks: list[ReadBlock] = plan_reads(list(self.registers.values()))
         self._last_rediscovery = 0.0
+        # Keep-Alive: zuletzt geschriebenes Budget (Rohwert, ``None`` = keine
+        # Grenze) und ob eine Betriebsart ≠ aus per Modbus vorgegeben ist.
+        self._power_budget: int | None = None
+        self._modbus_control = False
+        self._keep_alive_failing = False
+        self._cancel_keep_alive: CALLBACK_TYPE | None = None
+        self._keep_alive_task: asyncio.Task[None] | None = None
+        # Schreiben und Keep-Alive schließen sich aus: ein Takt, der mitten
+        # in einen Schreibzugriff fällt, sähe sonst noch das alte Budget und
+        # schriebe es nach dem neuen auf die Anlage.
+        self._write_lock = asyncio.Lock()
 
     async def _async_update_data(self) -> dict[str, Any]:
         data: dict[str, Any] = {}
@@ -208,15 +234,93 @@ class ModbusCoordinator(DataUpdateCoordinator[dict[str, Any]]):
             raw = reg.encode(value)
         except ValueError as exc:
             raise HomeAssistantError(str(exc)) from exc
+        async with self._write_lock:
+            try:
+                await self.client.write_register(reg.address, raw)
+                readback = await self.client.read_holding_registers(reg.address, 1)
+            except ModbusError as exc:
+                raise HomeAssistantError(f"Schreiben von {key} fehlgeschlagen: {exc}") from exc
+            if self.data is not None:
+                self.async_set_updated_data({**self.data, key: reg.decode(readback[0])})
+            self._track_control_write(key, raw)
+
+    def _track_control_write(self, key: str, raw: int) -> None:
+        """Budget und Betriebsart merken, Keep-Alive danach starten oder stoppen."""
+        if key == POWER_BUDGET_KEY:
+            self._power_budget = raw or None  # 0 = keine Grenze, nichts zu halten
+        elif key == OPERATING_MODE_KEY:
+            self._modbus_control = raw != OperatingMode.OFF
+        else:
+            return
+        if self._power_budget is None and not self._modbus_control:
+            self._stop_keep_alive()
+        elif self._cancel_keep_alive is None:
+            self._cancel_keep_alive = async_track_time_interval(
+                self.hass,
+                self._start_keep_alive,
+                timedelta(seconds=CONTROL_KEEP_ALIVE_S),
+                name=f"{self.name} keep-alive",
+                cancel_on_shutdown=True,
+            )
+
+    def _stop_keep_alive(self) -> None:
+        if self._cancel_keep_alive is not None:
+            self._cancel_keep_alive()
+            self._cancel_keep_alive = None
+
+    @callback
+    def _start_keep_alive(self, _now: datetime) -> None:
+        """Einen Takt starten, außer der vorige läuft noch.
+
+        Antwortet die Anlage nicht, hängt jede Anfrage bis zum Timeout (so
+        lang wie der Takt). Weitere Takte stauten sich sonst hinter dem
+        Client, hielten Abruf und Neusuche auf und gingen als Schwall von
+        Schreibzugriffen raus, sobald die Anlage wieder antwortet.
+        """
+        if self._keep_alive_task is not None and not self._keep_alive_task.done():
+            return
+        self._keep_alive_task = self.hass.async_create_background_task(
+            self._async_keep_alive(), name=f"{self.name} keep-alive"
+        )
+
+    async def _async_keep_alive(self) -> None:
+        """Budget erneut schreiben oder, ohne Budget, den Zustand lesen.
+
+        Ein Fehler hier ist kein Abruffehler: die Entitäten bleiben, wie
+        sie sind, und der nächste Takt versucht es wieder.
+        """
+        async with self._write_lock:
+            # Erst unter dem Lock lesen: ein Schreibzugriff davor gilt schon.
+            power_budget = self._power_budget
+            if power_budget is None and not self._modbus_control:
+                return  # inzwischen beendet
+            await self._async_send_keep_alive(power_budget)
+
+    async def _async_send_keep_alive(self, power_budget: int | None) -> None:
         try:
-            await self.client.write_register(reg.address, raw)
-            readback = await self.client.read_holding_registers(reg.address, 1)
+            if power_budget is not None:
+                budget = self.registers[POWER_BUDGET_KEY]
+                await self.client.write_register(budget.address, power_budget)
+            else:
+                state = self.registers[KEEP_ALIVE_READ_KEY]
+                await self._read(state.type, state.address, 1)
         except ModbusError as exc:
-            raise HomeAssistantError(f"Schreiben von {key} fehlgeschlagen: {exc}") from exc
-        if self.data is not None:
-            self.async_set_updated_data({**self.data, key: reg.decode(readback[0])})
+            if not self._keep_alive_failing:
+                _LOGGER.warning("Keep-Alive der Modbus-Steuerung fehlgeschlagen: %s", exc)
+            self._keep_alive_failing = True
+            return
+        if self._keep_alive_failing:
+            _LOGGER.info("Keep-Alive der Modbus-Steuerung läuft wieder")
+        self._keep_alive_failing = False
 
     async def async_shutdown(self) -> None:
+        self._stop_keep_alive()
+        # Ein hängender Takt schriebe sonst nach dem Schließen über eine
+        # neue Verbindung weiter.
+        if self._keep_alive_task is not None:
+            self._keep_alive_task.cancel()
+            await asyncio.wait([self._keep_alive_task])
+            self._keep_alive_task = None
         await super().async_shutdown()
         await self.client.close()
 

@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 from datetime import timedelta
+from functools import partial
 from unittest.mock import AsyncMock, patch
 
 import pytest
@@ -13,7 +14,7 @@ from homeassistant.exceptions import HomeAssistantError
 from homeassistant.helpers import device_registry as dr
 from homeassistant.helpers import entity_registry as er
 from homeassistant.util import dt as dt_util
-from pytest_homeassistant_custom_component.common import MockConfigEntry
+from pytest_homeassistant_custom_component.common import MockConfigEntry, async_fire_time_changed
 
 from custom_components.triplesolar import MODBUS_PLATFORMS, MODBUS_WRITE_PLATFORMS
 from custom_components.triplesolar.const import (
@@ -23,8 +24,10 @@ from custom_components.triplesolar.const import (
     CONF_UNIT_ID,
     CONNECTION_CLOUD,
     CONNECTION_MODBUS_TCP,
+    CONTROL_KEEP_ALIVE_S,
     DOMAIN,
 )
+from custom_components.triplesolar.modbus import ModbusClient
 from custom_components.triplesolar.release_notes import Release, ReleaseNotesError
 
 from .fakes import FakeModbusServer, sample_registers
@@ -305,6 +308,166 @@ async def test_connection_loss_makes_entities_unavailable(
     await entry.runtime_data.async_refresh()
     await hass.async_block_till_done()
     assert hass.states.get(eid(hass, "sensor", "dhw_tank_temp")).state == STATE_UNAVAILABLE
+
+
+def fire_keep_alive_tick(hass: HomeAssistant) -> None:
+    """Einen Keep-Alive-Takt auslösen — kürzer als der Abfragetakt (30 s)."""
+    async_fire_time_changed(hass, dt_util.utcnow() + timedelta(seconds=CONTROL_KEEP_ALIVE_S))
+
+
+async def keep_alive_tick(hass: HomeAssistant) -> None:
+    """Einen Keep-Alive-Takt vorspulen und abwarten."""
+    fire_keep_alive_tick(hass)
+    await hass.async_block_till_done(wait_background_tasks=True)
+
+
+async def set_budget(hass: HomeAssistant, entity_id: str, watts: int) -> None:
+    await hass.services.async_call(
+        "number", "set_value", {"entity_id": entity_id, "value": watts}, blocking=True
+    )
+
+
+BUDGET_WRITE = (0xB103, 3500)
+
+
+@pytest.fixture
+def patient_client():
+    """Client-Timeout weit hinter dem Keep-Alive-Takt.
+
+    ``async_fire_time_changed`` löst jeden fälligen Timer aus, auch den
+    Antwort-Timeout einer laufenden Anfrage (10 s wie der Takt). Mit
+    einem langen Timeout überlebt die Anfrage das Vorspulen.
+    """
+    with patch("custom_components.triplesolar.coordinator.ModbusClient", partial(ModbusClient, timeout=3600)):
+        yield
+
+
+@pytest.mark.usefixtures("write_platforms")
+async def test_power_budget_is_rewritten_until_zero(hass: HomeAssistant, server: FakeModbusServer) -> None:
+    """Die Anlage verwirft ein Budget, das nicht laufend neu geschrieben wird."""
+    entry = await setup_modbus(hass, server)
+    budget = await enable(hass, entry, "number", "control_power_budget")
+    await set_budget(hass, budget, 3500)
+
+    server.writes.clear()
+    for _ in range(3):
+        await keep_alive_tick(hass)
+    assert server.writes == [BUDGET_WRITE] * 3
+
+    await set_budget(hass, budget, 0)  # 0 = keine Grenze
+    server.writes.clear()
+    for _ in range(3):
+        await keep_alive_tick(hass)
+    assert not server.writes
+
+
+@pytest.mark.usefixtures("write_platforms")
+async def test_modbus_control_keeps_traffic_alive(hass: HomeAssistant, server: FakeModbusServer) -> None:
+    """Im Steuerungstyp „Modbus" schaltet die Anlage nach 30 s ohne Verkehr ab."""
+    entry = await setup_modbus(hass, server)
+    mode = await enable(hass, entry, "select", "control_operating_mode")
+    await hass.services.async_call(
+        "select", "select_option", {"entity_id": mode, "option": "heating"}, blocking=True
+    )
+
+    server.requests.clear()
+    await keep_alive_tick(hass)
+    assert server.requests == [(1, 4, 0x0)]  # ohne Budget nur lesen
+    assert not [w for w in server.writes if w[0] == 0xB103]
+
+    await hass.services.async_call(
+        "select", "select_option", {"entity_id": mode, "option": "off"}, blocking=True
+    )
+    server.requests.clear()
+    await keep_alive_tick(hass)
+    assert not server.requests
+
+
+@pytest.mark.usefixtures("write_platforms")
+async def test_keep_alive_survives_connection_loss_and_ends_on_unload(
+    hass: HomeAssistant, server: FakeModbusServer, caplog: pytest.LogCaptureFixture
+) -> None:
+    entry = await setup_modbus(hass, server)
+    budget = await enable(hass, entry, "number", "control_power_budget")
+    await set_budget(hass, budget, 3500)
+
+    port = server.port
+    await server.stop()
+    await keep_alive_tick(hass)
+    await keep_alive_tick(hass)
+    assert caplog.text.count("Keep-Alive der Modbus-Steuerung fehlgeschlagen") == 1
+    assert entry.runtime_data.last_update_success  # kein UpdateFailed
+    assert hass.states.get(budget).state == "3500"
+
+    # Anlage wieder da: der nächste Takt schreibt das Budget erneut.
+    server.writes.clear()
+    await server.start(port)
+    await keep_alive_tick(hass)
+    assert server.writes == [BUDGET_WRITE]
+
+    assert await hass.config_entries.async_unload(entry.entry_id)
+    server.writes.clear()
+    server.requests.clear()
+    await keep_alive_tick(hass)
+    assert not server.requests
+
+
+@pytest.mark.usefixtures("write_platforms", "patient_client")
+async def test_keep_alive_during_budget_write_keeps_the_new_value(
+    hass: HomeAssistant, server: FakeModbusServer
+) -> None:
+    """Ein Takt mitten im Schreiben von Budget 0 schreibt nicht das alte Budget zurück."""
+    entry = await setup_modbus(hass, server)
+    budget = await enable(hass, entry, "number", "control_power_budget")
+    await set_budget(hass, budget, 3500)
+
+    def tick_while_writing_zero(address: int, value: int) -> None:
+        if (address, value) == (0xB103, 0):
+            fire_keep_alive_tick(hass)
+
+    server.on_write = tick_while_writing_zero
+    server.writes.clear()
+    await set_budget(hass, budget, 0)
+    await hass.async_block_till_done(wait_background_tasks=True)
+    assert server.writes == [(0xB103, 0)]
+    assert server.holding[0xB103] == 0
+    assert hass.states.get(budget).state == "0"
+
+
+@pytest.mark.usefixtures("write_platforms", "patient_client")
+async def test_keep_alive_ticks_do_not_pile_up(hass: HomeAssistant, server: FakeModbusServer) -> None:
+    """Hängt die Anlage, fallen Takte aus, statt sich hinter dem Client zu stauen."""
+    entry = await setup_modbus(hass, server)
+    budget = await enable(hass, entry, "number", "control_power_budget")
+    await set_budget(hass, budget, 3500)
+
+    server.writes.clear()
+    server.responding.clear()
+    for _ in range(3):
+        fire_keep_alive_tick(hass)
+        await hass.async_block_till_done()
+    server.responding.set()
+    await hass.async_block_till_done(wait_background_tasks=True)
+    assert server.writes == [BUDGET_WRITE]  # kein Schwall nach dem Hänger
+
+
+@pytest.mark.usefixtures("write_platforms", "patient_client")
+async def test_unload_with_hanging_keep_alive_writes_nothing_afterwards(
+    hass: HomeAssistant, server: FakeModbusServer
+) -> None:
+    entry = await setup_modbus(hass, server)
+    budget = await enable(hass, entry, "number", "control_power_budget")
+    await set_budget(hass, budget, 3500)
+
+    server.responding.clear()
+    for _ in range(2):
+        fire_keep_alive_tick(hass)
+        await hass.async_block_till_done()
+    assert await hass.config_entries.async_unload(entry.entry_id)
+    connections = server.connections
+    server.responding.set()
+    await hass.async_block_till_done(wait_background_tasks=True)
+    assert server.connections == connections  # keine neue Verbindung nach dem Entladen
 
 
 async def test_integrated_energy(hass: HomeAssistant, server: FakeModbusServer) -> None:

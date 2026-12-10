@@ -7,6 +7,7 @@ import datetime as dt
 import ssl
 import struct
 import tempfile
+from collections.abc import Callable
 from dataclasses import dataclass, field
 from pathlib import Path
 
@@ -116,11 +117,20 @@ class FakeModbusServer:
         self.ssl = ssl_context
         self.requests: list[tuple[int, int, int]] = []  # (unit, function, address)
         self.writes: list[tuple[int, int]] = []
+        self.connections = 0
+        # Gelöscht: Anfragen kommen an, die Antwort bleibt aus — eine Anlage,
+        # die hängt, ohne die Verbindung abzulehnen.
+        self.responding = asyncio.Event()
+        self.responding.set()
+        # Wird bei jedem angenommenen Schreibzugriff aufgerufen, solange der
+        # Client noch auf die Antwort wartet (adresse, wert).
+        self.on_write: Callable[[int, int], None] | None = None
         self._server: asyncio.base_events.Server | None = None
         self.port = 0
 
-    async def start(self) -> FakeModbusServer:
-        self._server = await asyncio.start_server(self._handle, "127.0.0.1", 0, ssl=self.ssl)
+    async def start(self, port: int = 0) -> FakeModbusServer:
+        """Starten; mit ``port`` nach ``stop()`` wieder unter derselben Adresse."""
+        self._server = await asyncio.start_server(self._handle, "127.0.0.1", port, ssl=self.ssl)
         self.port = self._server.sockets[0].getsockname()[1]
         return self
 
@@ -133,11 +143,13 @@ class FakeModbusServer:
             await self._server.wait_closed()
 
     async def _handle(self, reader: asyncio.StreamReader, writer: asyncio.StreamWriter) -> None:
+        self.connections += 1
         try:
             while True:
                 header = await reader.readexactly(7)
                 tid, _proto, length, unit = struct.unpack(">HHHB", header)
                 pdu = await reader.readexactly(length - 1)
+                await self.responding.wait()
                 writer.write(self._respond(tid, unit, pdu))
                 await writer.drain()
         except (asyncio.IncompleteReadError, ConnectionError, ssl.SSLError):
@@ -163,6 +175,8 @@ class FakeModbusServer:
             else:
                 self.holding[address] = value
                 self.writes.append((address, value))
+                if self.on_write is not None:
+                    self.on_write(address, value)
                 body = pdu[:5]
         else:
             body = bytes([function | 0x80, 1])

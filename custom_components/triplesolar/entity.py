@@ -3,6 +3,8 @@
 from __future__ import annotations
 
 from homeassistant.const import CONF_HOST
+from homeassistant.core import CALLBACK_TYPE, HomeAssistant, callback
+from homeassistant.helpers import device_registry as dr
 from homeassistant.helpers.device_registry import DeviceInfo
 from homeassistant.helpers.entity import EntityDescription
 from homeassistant.helpers.update_coordinator import CoordinatorEntity
@@ -31,6 +33,34 @@ def device_identifier(coordinator: ModbusCoordinator | CloudCoordinator) -> str:
     if data[CONF_CONNECTION] == CONNECTION_CLOUD:
         return f"cloud-{data[CONF_HEAT_PUMP_ID]}"
     return data.get(CONF_HOSTNAME) or data[CONF_HOST]
+
+
+@callback
+def async_track_sw_version(hass: HomeAssistant, coordinator: CloudCoordinator) -> CALLBACK_TYPE:
+    """Firmware-Stand aus der Cloud am Gerät führen und nachziehen.
+
+    Die Anlage aktualisiert sich selbst (OTA), ohne dass Home Assistant neu
+    lädt — deshalb nach jedem Abruf vergleichen, nicht nur beim Einrichten.
+    Erst aufrufen, wenn die Plattformen das Gerät angelegt haben.
+    """
+    registry = dr.async_get(hass)
+    entry_id = coordinator.config_entry.entry_id
+    identifiers = {(DOMAIN, device_identifier(coordinator))}
+    synced: list[str | None] = [None]
+
+    @callback
+    def _sync() -> None:
+        # async_get_or_create statt Suche über die Kennung: die ist ab HA 2026.x
+        # veraltet, ihr Nachfolger fehlt im unterstützten Minimum 2025.3.
+        version = coordinator.software_version
+        if version and version != synced[0]:
+            registry.async_get_or_create(
+                config_entry_id=entry_id, identifiers=identifiers, sw_version=version
+            )
+            synced[0] = version
+
+    _sync()
+    return coordinator.async_add_listener(_sync)
 
 
 class TripleSolarEntity[T: (ModbusCoordinator, CloudCoordinator)](CoordinatorEntity[T]):

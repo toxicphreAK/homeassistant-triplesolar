@@ -71,6 +71,14 @@ abgeschotteten Netz — jeder im Segment kann dann Profile und Sollwerte schreib
 E-Mail und Passwort von myTripleSolar. Bei mehreren Anlagen im Konto wird gewählt. Abgelehnte
 Anmeldung → Home Assistant fragt nach dem neuen Passwort (Reauth).
 
+**Firmware:** Den Stand der Anlage liefert nur die Cloud (Modbus hat kein Versionsregister).
+Er steht am Gerät und im Sensor „Firmware". Das Update-Entity „Firmware" vergleicht ihn alle
+12 h mit der neuesten Ausgabe der
+[Release Notes](https://kennisbank.triplesolar.eu/release-notes) in der Kennisbank des
+Herstellers (Text auf Niederländisch, im Update-Dialog). Es zeigt nur an: installieren tut
+die Anlage selbst, sobald sie online ist. Die Kennisbank hat keine Schnittstelle, die Seite
+wird gelesen — ändert sich ihr Aufbau, ist das Entity nicht verfügbar, der Rest läuft weiter.
+
 ### Optionen
 
 Abfrageintervall (Modbus Standard 30 s, min. 10 s; Cloud 300 s, min. 120 s),
@@ -184,9 +192,10 @@ custom_components/triplesolar/
   modbus.py       Modbus TCP/TLS-Client (FC 3/4/6), Peer-Prüfung über den SAN
   pairing.py      mDNS-Suche, CSR erzeugen, Zertifikat holen
   cloud.py        myTripleSolar: Login/Refresh, Status, Zählerstände
+  release_notes.py  Release Notes der Kennisbank lesen (neueste Firmware, Text als Markdown)
   coordinator.py  Abruf (Modbus/Cloud), Schreiben mit Rücklesen, mDNS-Neusuche bei IP-Wechsel
   config_flow.py  Dialoge: Kopplung (Fortschrittsschritt), TCP, Cloud, Reauth, Optionen
-  sensor.py · binary_sensor.py · select.py · number.py · switch.py · diagnostics.py
+  sensor.py · binary_sensor.py · select.py · number.py · switch.py · update.py · diagnostics.py
   brand/          Icon und Logo (hell/dunkel) aus dem Webauftritt von Triple Solar
 docs/             Modbus-API (Abschrift), Cloud-API, Regelung/Eingänge/§ 14a/SG Ready
 tools/            Übersetzungsgenerator, Probe-Werkzeuge für die Inbetriebnahme

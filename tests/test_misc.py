@@ -56,7 +56,7 @@ def test_active_messages() -> None:
 def _used_translation_keys() -> dict[str, set[str]]:
     """translation_key-Werte je Plattform, aus dem Quelltext gelesen."""
     used: dict[str, set[str]] = {}
-    for platform in ("sensor", "binary_sensor", "select", "number", "switch"):
+    for platform in ("sensor", "binary_sensor", "select", "number", "switch", "update"):
         keys: set[str] = set()
         tree = ast.parse((COMPONENT / f"{platform}.py").read_text())
         for node in ast.walk(tree):

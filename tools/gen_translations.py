@@ -175,6 +175,9 @@ SWITCHES = {
     "dhw_enable": ("Hot water", "Warmwasser"),
     "sc_enable": ("Cooling", "Kühlen"),
 }
+UPDATES = {
+    "firmware": ("Firmware", "Firmware"),
+}
 
 CONFIG = {
     "step": {
@@ -318,6 +321,7 @@ def entity_block(lang: int) -> dict:
         "select": with_states(SELECTS),
         "number": {k: {"name": v[lang]} for k, v in NUMBERS.items()},
         "switch": {k: {"name": v[lang]} for k, v in SWITCHES.items()},
+        "update": {k: {"name": v[lang]} for k, v in UPDATES.items()},
     }
 
 

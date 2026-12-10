@@ -35,6 +35,8 @@ DEFAULT_MODBUS_SCAN_S: Final = 30
 DEFAULT_CLOUD_SCAN_S: Final = 300
 MIN_MODBUS_SCAN_S: Final = 10
 MIN_CLOUD_SCAN_S: Final = 120
+# Release Notes der Firmware (Kennisbank): erscheinen etwa monatlich.
+RELEASE_NOTES_SCAN_S: Final = 12 * 3600
 
 # Der Kopplungsmodus ist eine Minute offen; die Suche lässt Luft für den
 # Klick zwischen „in myTripleSolar einschalten" und „Weiter".

@@ -9,7 +9,7 @@ from pathlib import Path
 import pytest
 
 from custom_components.triplesolar.const import MAX_INTEGRATION_GAP_S
-from custom_components.triplesolar.sensor import active_messages, cop, integrate_step
+from custom_components.triplesolar.sensor import CLOUD_SENSORS, active_messages, cop, integrate_step
 
 COMPONENT = Path(__file__).resolve().parents[1] / "custom_components" / "triplesolar"
 
@@ -112,6 +112,18 @@ def test_enum_states_translated() -> None:
         ("dhw_profile", Profile),
     ):
         assert set(de[key]["state"]) == {m.name.lower() for m in enum}, key
+    connection = next(d for d in CLOUD_SENSORS if d.key == "connection_type")
+    assert set(de["connection_type"]["state"]) == set(connection.options)
+
+
+@pytest.mark.parametrize(
+    ("raw", "state"),
+    [("WIRED_AND_WIRELESS", "wired_and_wireless"), ("NONE", "none"), ("SATELLITE", None), (None, None)],
+)
+def test_connection_type_enum(raw: str | None, state: str | None) -> None:
+    connection = next(d for d in CLOUD_SENSORS if d.key == "connection_type")
+    assert connection.options == ["none", "wired", "wired_and_wireless", "wireless"]
+    assert connection.value_fn({"status": {"connectionType": raw}}) == state
 
 
 def test_integrate_step_long_scan_interval() -> None:

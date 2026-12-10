@@ -8,7 +8,14 @@ from unittest.mock import AsyncMock, patch
 
 import pytest
 from homeassistant.config_entries import ConfigEntryState
-from homeassistant.const import CONF_HOST, CONF_PORT, STATE_OFF, STATE_ON, STATE_UNAVAILABLE
+from homeassistant.const import (
+    CONF_HOST,
+    CONF_PORT,
+    STATE_OFF,
+    STATE_ON,
+    STATE_UNAVAILABLE,
+    STATE_UNKNOWN,
+)
 from homeassistant.core import HomeAssistant
 from homeassistant.exceptions import HomeAssistantError
 from homeassistant.helpers import device_registry as dr
@@ -499,6 +506,7 @@ async def test_cloud_setup(hass: HomeAssistant) -> None:
     status = {
         "id": "HP1",
         "softwareVersion": "2026.09.08.1",
+        "connectionType": "WIRELESS",
         "alerts": [{"code": 12, "severity": "WARNING", "message": "Druck niedrig"}],
         "controller": {
             "spaceConditioning": {"heatingStatus": "ACTIVE", "isHeatingActive": True, "ambientTemp": 7.5},
@@ -541,6 +549,7 @@ async def test_cloud_setup(hass: HomeAssistant) -> None:
     assert hass.states.get(cloud("sensor", "total_electric_energy")).state == "140.0"  # Kühlen fehlt → 0
     assert hass.states.get(cloud("sensor", "total_thermal_energy")).state == "570.0"
     assert hass.states.get(cloud("sensor", "alerts")).state == "1"
+    assert hass.states.get(cloud("sensor", "connection_type")).state == "wireless"
     assert hass.states.get(cloud("binary_sensor", "heating_active")).state == "on"
     # Die Cloud ist nur lesend eingebunden.
     assert not [
@@ -669,6 +678,26 @@ async def test_cloud_without_release_notes(hass: HomeAssistant, release_notes) -
     registry = er.async_get(hass)
     update = registry.async_get_entity_id("update", DOMAIN, "cloud-HP1-firmware")
     assert hass.states.get(update).state == STATE_UNAVAILABLE
+    version = registry.async_get_entity_id("sensor", DOMAIN, "cloud-HP1-software_version")
+    assert hass.states.get(version).state == "2026.09.08.1"
+
+
+@pytest.mark.parametrize("connection_type", ["SATELLITE", None])
+async def test_cloud_unknown_connection_type(hass: HomeAssistant, connection_type: str | None) -> None:
+    # Ein neuer oder fehlender Wert der Cloud ergibt „unbekannt", das Setup läuft weiter.
+    entry = cloud_entry(hass)
+    status = {"id": "HP1", "softwareVersion": "2026.09.08.1", "connectionType": connection_type}
+    with (
+        patch("custom_components.triplesolar.CloudClient.status", AsyncMock(return_value=status)),
+        patch("custom_components.triplesolar.CloudClient.energy_totals", AsyncMock(return_value={})),
+    ):
+        assert await hass.config_entries.async_setup(entry.entry_id)
+        await hass.async_block_till_done()
+
+    assert entry.state is ConfigEntryState.LOADED
+    registry = er.async_get(hass)
+    connection = registry.async_get_entity_id("sensor", DOMAIN, "cloud-HP1-connection_type")
+    assert hass.states.get(connection).state == STATE_UNKNOWN
     version = registry.async_get_entity_id("sensor", DOMAIN, "cloud-HP1-software_version")
     assert hass.states.get(version).state == "2026.09.08.1"
 

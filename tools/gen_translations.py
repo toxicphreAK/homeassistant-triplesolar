@@ -18,6 +18,12 @@ STATE_PROFILE = {
     "normal": ("Normal", "Normal"),
     "comfort": ("Comfort", "Komfort"),
 }
+STATE_CONNECTION = {
+    "none": ("None", "keine"),
+    "wired": ("Wired (LAN)", "LAN"),
+    "wired_and_wireless": ("Wired and mobile", "LAN und Mobilfunk"),
+    "wireless": ("Mobile (SIM)", "Mobilfunk (SIM)"),
+}
 STATE_CIRCUIT = {
     "fault": ("Fault", "Störung"),
     "off": ("Off", "Aus"),
@@ -135,7 +141,7 @@ SENSORS = {
     "source_pressure": (("Source pressure", "Druck Quelle"), None),
     "alerts": (("Alerts", "Meldungen"), None),
     "software_version": (("Firmware", "Firmware"), None),
-    "connection_type": (("Cloud connection", "Cloud-Verbindung"), None),
+    "connection_type": (("Cloud connection", "Cloud-Verbindung"), STATE_CONNECTION),
     "sh_electric_energy": (("Heating electric energy", "Heizen Stromverbrauch"), None),
     "sh_thermal_energy": (("Heating heat produced", "Heizen Wärme erzeugt"), None),
     "dhw_electric_energy": (("Hot water electric energy", "Warmwasser Stromverbrauch"), None),

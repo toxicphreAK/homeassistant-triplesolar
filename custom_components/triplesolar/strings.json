@@ -332,7 +332,13 @@
         "name": "Firmware"
       },
       "connection_type": {
-        "name": "Cloud connection"
+        "name": "Cloud connection",
+        "state": {
+          "none": "None",
+          "wired": "Wired (LAN)",
+          "wired_and_wireless": "Wired and mobile",
+          "wireless": "Mobile (SIM)"
+        }
       },
       "sh_electric_energy": {
         "name": "Heating electric energy"

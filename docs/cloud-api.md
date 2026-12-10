@@ -64,6 +64,19 @@ query HeatPumpStatus($id: String!, $refresh: Boolean) {
 es nie. Statuswerte (`heatingStatus` …) sind im Frontend `ACTIVE`, `DEMAND`, `BLOCKED`,
 `FAULT`, `STANDBY`.
 
+`connectionType` ist das geschlossene GraphQL-Enum `ConnectionType` (Quelle:
+myTripleSolar-Frontend-Bundle, Stand 10.12.2026):
+
+| Wert | Bedeutung | Zustand in HA |
+|---|---|---|
+| `NONE` | keine Verbindung zur Cloud | `none` |
+| `WIRED` | LAN (Kabel) | `wired` |
+| `WIRED_AND_WIRELESS` | LAN und eingebaute SIM (Mobilfunk) | `wired_and_wireless` |
+| `WIRELESS` | nur eingebaute SIM (Mobilfunk) | `wireless` |
+
+Die Integration zeigt es als Enum-Sensor „Cloud-Verbindung". Ein anderer Wert oder `null`
+ergibt den Zustand „unbekannt".
+
 ```graphql
 query Performance($id: String!, $from: Time!, $until: Time, $interval: Duration) {
   timeSeries(id: $id, from: $from, until: $until, interval: $interval) {

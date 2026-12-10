@@ -400,6 +400,22 @@ def _lower(fn: Callable[[dict[str, Any]], Any]) -> Callable[[dict[str, Any]], An
     return lambda data: v.lower() if isinstance(v := fn(data), str) else v
 
 
+def _cloud_enum(
+    options: tuple[str, ...], fn: Callable[[dict[str, Any]], Any]
+) -> Callable[[dict[str, Any]], str | None]:
+    """Cloud-Enum kleingeschrieben; unbekannte Werte und null → Zustand „unbekannt".
+
+    HA lehnt bei ENUM-Sensoren Werte außerhalb von ``options`` mit einem Fehler
+    ab. Ein neuer Wert der Cloud soll den Sensor nicht kaputtmachen.
+    """
+    lower = _lower(fn)
+    return lambda data: v if (v := lower(data)) in options else None
+
+
+# GraphQL-Enum ``ConnectionType`` laut myTripleSolar-Frontend (docs/cloud-api.md).
+CONNECTION_TYPES = ("none", "wired", "wired_and_wireless", "wireless")
+
+
 SC = ("controller", "spaceConditioning")
 DHW = ("controller", "domesticHotWater")
 HPM = ("heatPumpModule", "sensors")
@@ -528,7 +544,9 @@ CLOUD_SENSORS: tuple[CloudSensorDescription, ...] = (
     CloudSensorDescription(
         key="connection_type",
         translation_key="connection_type",
-        value_fn=_lower(_path("connectionType")),
+        value_fn=_cloud_enum(CONNECTION_TYPES, _path("connectionType")),
+        device_class=SensorDeviceClass.ENUM,
+        options=list(CONNECTION_TYPES),
         entity_category=EntityCategory.DIAGNOSTIC,
     ),
     # Zählerstände (kWh) je Betriebsart — für das Energie-Dashboard.

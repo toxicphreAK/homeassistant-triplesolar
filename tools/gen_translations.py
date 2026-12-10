@@ -61,6 +61,8 @@ M = " {module}"
 SENSORS = {
     "heat_pump_state": (("Operating state", "Betriebszustand"), STATE_HP),
     "rated_power": (("Rated power", "Nennleistung"), None),
+    "power_total": (("Total power consumption", "Leistungsaufnahme gesamt"), None),
+    "power_phase": (("Power consumption {phase}", "Leistungsaufnahme {phase}"), None),
     "active_messages": (("Active messages", "Aktive Meldungen"), None),
     "dhw_status": (("Hot water status", "Warmwasser Status"), STATE_CIRCUIT),
     "dhw_modulation": (("Hot water modulation", "Warmwasser Modulation"), None),

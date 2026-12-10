@@ -42,7 +42,9 @@ _LOGGER = logging.getLogger(__name__)
 
 # Modbus-Exception 2: Adresse unbekannt. Eine Firmware vor 2026.09.01.0
 # oder eine Anlage ohne optionales Zubehör kann einzelne Register nicht
-# kennen; die werden einmal einzeln geprüft und danach ausgelassen.
+# kennen; die werden einmal einzeln geprüft und danach ausgelassen. Ab
+# Firmware 2026.09.30.0 kommt ein fehlendes Register im Block stattdessen
+# als 0xFFFF — siehe ``Register.ffff_unsupported``.
 ILLEGAL_DATA_ADDRESS = 2
 
 # Frühestens so oft wird nach einem Verbindungsfehler per mDNS nach der
@@ -169,7 +171,9 @@ class ModbusCoordinator(DataUpdateCoordinator[dict[str, Any]]):
             for key in block.keys:
                 result.update(await self._read_single(self.registers[key]))
             return result
-        return {key: self.registers[key].decode(value) for key, value in zip(block.keys, raw, strict=True)}
+        return {
+            key: self._decode(self.registers[key], value) for key, value in zip(block.keys, raw, strict=True)
+        }
 
     async def _read_single(self, reg: Register) -> dict[str, Any]:
         try:
@@ -177,10 +181,20 @@ class ModbusCoordinator(DataUpdateCoordinator[dict[str, Any]]):
         except ModbusExceptionResponse as exc:
             if exc.code != ILLEGAL_DATA_ADDRESS:
                 raise
-            _LOGGER.info("Register %s (0x%04X) wird von der Anlage nicht unterstützt", reg.key, reg.address)
-            self.unsupported.add(reg.key)
+            self._mark_unsupported(reg)
             return {reg.key: None}
-        return {reg.key: reg.decode(raw[0])}
+        return {reg.key: self._decode(reg, raw[0])}
+
+    def _decode(self, reg: Register, raw: int) -> Any:
+        """Rohwert dekodieren; 0xFFFF als „nicht unterstützt" nur, wo das Register es so meldet."""
+        if reg.reports_unsupported(raw):
+            self._mark_unsupported(reg)
+            return None
+        return reg.decode(raw)
+
+    def _mark_unsupported(self, reg: Register) -> None:
+        _LOGGER.info("Register %s (0x%04X) wird von der Anlage nicht unterstützt", reg.key, reg.address)
+        self.unsupported.add(reg.key)
 
     async def _read(self, reg_type: RegisterType, address: int, count: int) -> list[int]:
         if reg_type is RegisterType.INPUT:

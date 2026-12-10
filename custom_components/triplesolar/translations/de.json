@@ -122,6 +122,12 @@
       "rated_power": {
         "name": "Nennleistung"
       },
+      "power_total": {
+        "name": "Leistungsaufnahme gesamt"
+      },
+      "power_phase": {
+        "name": "Leistungsaufnahme {phase}"
+      },
       "active_messages": {
         "name": "Aktive Meldungen"
       },

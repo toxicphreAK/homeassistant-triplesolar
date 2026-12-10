@@ -74,6 +74,10 @@ Alle Register sind 16 Bit (**int16**). „value/10" heißt: Rohwert durch 10.
 | 0x0 | Zustand der Wärmepumpe | -1 Störung · 0 aus · 1 WW Vorrang · 2 WW · 3 Heizen Vorrang · 4 Heizen · 5 Kühlen Vorrang · 6 Kühlen · 7 Programm aktiv · 8 Übergabe WW · 9 Übergabe Heizen · 10 Übergabe Kühlen |
 | 0x1 … 0x14 | die ersten 20 aktiven Fehler-/Warn-/Info-Meldungen | (Format nicht beschrieben) |
 | 0x16 | Nennleistung (max.) aller angeschlossenen Wärmeerzeuger (W) | Wert |
+| 0x1A | Leistungsaufnahme gesamt (W), ab Firmware 2026.11.12.0 | Wert (uint16, 0xFFFF = nicht unterstützt) |
+| 0x1B | Leistungsaufnahme Phase L1 (W), ab Firmware 2026.11.12.0 | wie 0x1A |
+| 0x1C | Leistungsaufnahme Phase L2 (W), ab Firmware 2026.11.12.0 | wie 0x1A |
+| 0x1D | Leistungsaufnahme Phase L3 (W), ab Firmware 2026.11.12.0 | wie 0x1A |
 | **Warmwasser** | | |
 | 0x20 | Status | -1 Störung · 0 aus · 1 läuft · 2 gesperrt · 3 wartet auf Wärmeerzeuger · 4 WW-Ventil öffnet · 5 WW-Ventil schließt |
 | 0x21 | Anforderung | 0 / 1 |

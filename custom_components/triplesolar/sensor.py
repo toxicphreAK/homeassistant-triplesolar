@@ -77,6 +77,18 @@ def _modbus_descriptions(modules: int) -> list[RegisterSensorDescription]:
             native_unit_of_measurement=UnitOfPower.WATT,
             device_class=SensorDeviceClass.POWER,
         ),
+        # Leistungsaufnahme ab Firmware 2026.11.12.0; ältere Firmware → nicht verfügbar.
+        d(key="power_total", translation_key="power_total", **POWER),
+        *(
+            d(
+                key=key,
+                translation_key="power_phase",
+                translation_placeholders={"phase": phase},
+                **POWER,
+                **off,
+            )
+            for key, phase in (("power_l1", "L1"), ("power_l2", "L2"), ("power_l3", "L3"))
+        ),
         d(key="dhw_status", translation_key="dhw_status", **enum_options(CircuitStatus)),
         d(key="dhw_modulation", translation_key="dhw_modulation", **PCT),
         d(key="dhw_tank_temp", translation_key="dhw_tank_temp", **TEMP),

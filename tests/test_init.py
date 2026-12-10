@@ -207,6 +207,68 @@ async def test_unsupported_register_is_skipped(hass: HomeAssistant, server: Fake
     assert (1, 4, 0x124) not in server.requests
 
 
+POWER_KEYS = ("power_total", "power_l1", "power_l2", "power_l3")
+
+
+async def enable_phase_power(hass: HomeAssistant, entry: MockConfigEntry) -> None:
+    """Die standardmäßig deaktivierten Phasen-Sensoren einschalten (ein Reload)."""
+    registry = er.async_get(hass)
+    for key in POWER_KEYS[1:]:
+        entity = registry.async_get(eid(hass, "sensor", key))
+        assert entity.disabled, key
+        registry.async_update_entity(entity.entity_id, disabled_by=None)
+    await hass.config_entries.async_reload(entry.entry_id)
+    await hass.async_block_till_done()
+
+
+async def test_power_consumption(hass: HomeAssistant, server: FakeModbusServer) -> None:
+    entry = await setup_modbus(hass, server)
+    total = hass.states.get(eid(hass, "sensor", "power_total"))
+    assert total.state == "1300"
+    assert total.attributes["device_class"] == "power"
+    assert total.attributes["state_class"] == "measurement"
+    assert total.attributes["unit_of_measurement"] == "W"
+
+    await enable_phase_power(hass, entry)
+    assert hass.states.get(eid(hass, "sensor", "power_l1")).state == "450"
+    assert hass.states.get(eid(hass, "sensor", "power_l3")).state == "430"
+
+
+async def test_ffff_marks_power_register_unsupported(hass: HomeAssistant, server: FakeModbusServer) -> None:
+    """Firmware ab 2026.09.30.0 meldet ein fehlendes Register im Block als 0xFFFF."""
+    server.input[0x1B] = 0xFFFF  # power_l1
+    entry = await setup_modbus(hass, server)
+    await enable_phase_power(hass, entry)
+    coordinator = entry.runtime_data
+    assert coordinator.last_update_success
+    assert coordinator.unsupported == {"power_l1"}
+    assert hass.states.get(eid(hass, "sensor", "power_l1")).state == STATE_UNAVAILABLE
+    assert hass.states.get(eid(hass, "sensor", "power_total")).state == "1300"
+    assert hass.states.get(eid(hass, "sensor", "power_l2")).state == "420"
+
+    # Danach wird es nicht mehr gelesen, auch nicht als Teil des Blocks.
+    server.requests.clear()
+    await coordinator.async_refresh()
+    assert (1, 4, 0x1B) not in server.requests
+    assert (1, 4, 0x1A) in server.requests
+    assert hass.states.get(eid(hass, "sensor", "power_l1")).state == STATE_UNAVAILABLE
+
+
+async def test_power_block_missing_on_older_firmware(hass: HomeAssistant, server: FakeModbusServer) -> None:
+    """Firmware vor 2026.11.12.0: Exception 2 auf 0x1A–0x1D, der Rest läuft weiter."""
+    for address in range(0x1A, 0x1E):
+        del server.input[address]
+    entry = await setup_modbus(hass, server)
+    await enable_phase_power(hass, entry)
+    coordinator = entry.runtime_data
+    assert entry.state is ConfigEntryState.LOADED
+    assert coordinator.last_update_success
+    assert coordinator.unsupported == set(POWER_KEYS)
+    for key in POWER_KEYS:
+        assert hass.states.get(eid(hass, "sensor", key)).state == STATE_UNAVAILABLE, key
+    assert hass.states.get(eid(hass, "sensor", "rated_power")).state == "6000"
+
+
 @pytest.mark.usefixtures("write_platforms")
 async def test_unsupported_register_makes_entity_unavailable(
     hass: HomeAssistant, server: FakeModbusServer

@@ -176,6 +176,10 @@ def sample_registers() -> tuple[dict[int, int], dict[int, int]]:
         0x0: 1,  # dhw prio
         **{a: 0 for a in range(0x1, 0x15)},
         0x16: 6000,
+        0x1A: 1300,
+        0x1B: 450,
+        0x1C: 420,
+        0x1D: 430,
         0x20: 1,
         0x21: 1,
         0x22: 360,

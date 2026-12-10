@@ -21,6 +21,7 @@ DOC_INPUT = {
     0x0,
     *range(0x1, 0x15),
     0x16,
+    *range(0x1A, 0x1E),
     0x20,
     0x21,
     0x22,
@@ -122,6 +123,19 @@ def test_decode() -> None:
     assert regs["heat_pump_state"].decode(42) is None
 
 
+def test_ffff_means_unsupported_only_where_flagged() -> None:
+    regs = registers_by_key()
+    for key in ("power_total", "power_l1", "power_l2", "power_l3"):
+        assert regs[key].reports_unsupported(0xFFFF)
+        assert not regs[key].reports_unsupported(0xFFFE)
+        assert regs[key].decode(0xFFFE) == 65534  # uint16
+    # Sonst ist 0xFFFF = -1 ein gültiger Wert (Störung, gesperrt, negativ).
+    assert not regs["heat_pump_state"].reports_unsupported(0xFFFF)
+    assert not regs["dhw_profile"].reports_unsupported(0xFFFF)
+    assert not regs["m1_sink_power"].reports_unsupported(0xFFFF)
+    assert not regs["rated_power"].reports_unsupported(0xFFFF)
+
+
 def test_encode_ranges() -> None:
     regs = registers_by_key()
     assert regs["dhw_normal_setpoint"].encode(50) == 500
@@ -150,6 +164,10 @@ def test_plan_reads_only_contiguous() -> None:
     assert covered == expected
     general = next(b for b in blocks if b.address == 0x0)
     assert general.count == 0x15  # 0x0…0x14, 0x15 ist undokumentiert
+    # 0x17–0x19 sind undokumentiert: Nennleistung und Leistungsaufnahme getrennt.
+    assert next(b for b in blocks if b.address == 0x16).keys == ("rated_power",)
+    power = next(b for b in blocks if b.address == 0x1A)
+    assert power.keys == ("power_total", "power_l1", "power_l2", "power_l3")
 
 
 def test_plan_reads_respects_max_count() -> None:

@@ -122,6 +122,12 @@
       "rated_power": {
         "name": "Rated power"
       },
+      "power_total": {
+        "name": "Total power consumption"
+      },
+      "power_phase": {
+        "name": "Power consumption {phase}"
+      },
       "active_messages": {
         "name": "Active messages"
       },

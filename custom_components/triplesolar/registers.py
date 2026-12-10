@@ -94,6 +94,11 @@ class OperatingMode(IntEnum):
     COOLING = 2
 
 
+# Rohwert, mit dem Firmware ab 2026.09.30.0 ein fehlendes Register im Block
+# meldet — ausgewertet nur bei Registern mit ``ffff_unsupported``.
+UNSUPPORTED_RAW = 0xFFFF
+
+
 @dataclass(frozen=True, slots=True)
 class Register:
     """Ein dokumentiertes Register.
@@ -101,7 +106,10 @@ class Register:
     ``scale`` ist der Divisor des Herstellers („value/10" → 10), ``signed``
     die Interpretation des 16-Bit-Rohwerts. ``minimum``/``maximum`` gelten
     für den skalierten Wert und begrenzen Schreibzugriffe; ``enum`` macht
-    aus dem Rohwert einen Zustand.
+    aus dem Rohwert einen Zustand. ``ffff_unsupported`` markiert Register,
+    bei denen die Firmware ein fehlendes Register mit 0xFFFF meldet statt
+    mit Exception 2 — nur dort, wo 65535 physikalisch unmöglich ist; bei
+    int16-Werten und Enums ist 0xFFFF = -1 ein gültiger Zustand.
     """
 
     key: str
@@ -112,10 +120,15 @@ class Register:
     enum: type[IntEnum] | None = None
     minimum: float | None = None
     maximum: float | None = None
+    ffff_unsupported: bool = False
 
     @property
     def writable(self) -> bool:
         return self.type is RegisterType.HOLDING
+
+    def reports_unsupported(self, raw: int) -> bool:
+        """Meldet die Firmware mit diesem Rohwert „Register nicht unterstützt"?"""
+        return self.ffff_unsupported and raw == UNSUPPORTED_RAW
 
     def decode(self, raw: int) -> float | int | IntEnum | None:
         """Rohwert (0…65535) → skalierter Wert, Enum oder ``None``.
@@ -176,6 +189,16 @@ def _general() -> list[Register]:
     regs = [Register("heat_pump_state", 0x0, IN, enum=HeatPumpState)]
     regs += [Register(f"message_{n}", n, IN, signed=False) for n in range(1, MESSAGE_COUNT + 1)]
     regs.append(Register("rated_power", 0x16, IN, signed=False))
+    # Leistungsaufnahme gesamt und je Phase, ab Firmware 2026.11.12.0.
+    regs += [
+        Register(key, address, IN, signed=False, ffff_unsupported=True)
+        for key, address in (
+            ("power_total", 0x1A),
+            ("power_l1", 0x1B),
+            ("power_l2", 0x1C),
+            ("power_l3", 0x1D),
+        )
+    ]
     return regs
 
 

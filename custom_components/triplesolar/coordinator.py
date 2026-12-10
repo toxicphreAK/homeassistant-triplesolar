@@ -31,10 +31,12 @@ from .const import (
     DEFAULT_UNIT_ID,
     DOMAIN,
     MODBUS_DISCOVERY_TIMEOUT_S,
+    RELEASE_NOTES_SCAN_S,
 )
 from .modbus import ModbusClient, ModbusError, ModbusExceptionResponse, TlsCredentials, build_ssl_context
 from .pairing import MODBUS_TLS_SERVICE_TYPE, PairingError, discover_service
 from .registers import ReadBlock, Register, RegisterType, plan_reads, registers_by_key
+from .release_notes import Release, ReleaseNotesClient, ReleaseNotesError
 
 _LOGGER = logging.getLogger(__name__)
 
@@ -234,3 +236,34 @@ class CloudCoordinator(DataUpdateCoordinator[dict[str, Any]]):
         except CloudError as exc:
             raise UpdateFailed(str(exc)) from exc
         return {"status": status, "energy": energy}
+
+    @property
+    def software_version(self) -> str | None:
+        """Firmware-Stand laut Cloud, z. B. ``2026.12.01.1``."""
+        return ((self.data or {}).get("status") or {}).get("softwareVersion") or None
+
+
+class ReleaseNotesCoordinator(DataUpdateCoordinator[Release]):
+    """Neueste Firmware laut Release Notes der Kennisbank.
+
+    Selten abgefragt: die Seite ändert sich etwa einmal im Monat, und die
+    Anlage aktualisiert sich ohnehin selbst, sobald sie online ist.
+    """
+
+    config_entry: ConfigEntry
+
+    def __init__(self, hass: HomeAssistant, entry: ConfigEntry, client: ReleaseNotesClient) -> None:
+        super().__init__(
+            hass,
+            _LOGGER,
+            config_entry=entry,
+            name=f"{DOMAIN} release notes",
+            update_interval=timedelta(seconds=RELEASE_NOTES_SCAN_S),
+        )
+        self.client = client
+
+    async def _async_update_data(self) -> Release:
+        try:
+            return await self.client.latest()
+        except ReleaseNotesError as exc:
+            raise UpdateFailed(str(exc)) from exc

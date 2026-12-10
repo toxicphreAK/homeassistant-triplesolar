@@ -10,6 +10,7 @@ from homeassistant.helpers.aiohttp_client import async_get_clientsession
 from .cloud import CloudClient
 from .const import CONF_CONNECTION, CONNECTION_CLOUD
 from .coordinator import CloudCoordinator, ModbusCoordinator, async_create_modbus_client
+from .entity import async_track_sw_version
 
 MODBUS_PLATFORMS = [Platform.BINARY_SENSOR, Platform.SENSOR]
 # Vorerst nur lesen: die Schreib-Entitäten sind noch nicht an einer echten Anlage
@@ -17,8 +18,9 @@ MODBUS_PLATFORMS = [Platform.BINARY_SENSOR, Platform.SENSOR]
 # sonst die Wärmepumpe statt das Log. Freischalten, sobald jede einzeln verifiziert ist.
 MODBUS_WRITE_PLATFORMS = [Platform.NUMBER, Platform.SELECT, Platform.SWITCH]
 # Die Cloud wird nur gelesen: Schreibzugriffe über eine undokumentierte
-# Schnittstelle sind ein Risiko, das der lokale Weg nicht hat.
-CLOUD_PLATFORMS = [Platform.BINARY_SENSOR, Platform.SENSOR]
+# Schnittstelle sind ein Risiko, das der lokale Weg nicht hat. Das Update-Entity
+# zeigt neue Firmware nur an — installieren tut die Anlage selbst.
+CLOUD_PLATFORMS = [Platform.BINARY_SENSOR, Platform.SENSOR, Platform.UPDATE]
 
 type TripleSolarConfigEntry = ConfigEntry[ModbusCoordinator | CloudCoordinator]
 
@@ -41,6 +43,8 @@ async def async_setup_entry(hass: HomeAssistant, entry: TripleSolarConfigEntry) 
     entry.runtime_data = coordinator
     entry.async_on_unload(entry.add_update_listener(_async_reload_on_options))
     await hass.config_entries.async_forward_entry_setups(entry, platforms_for(entry))
+    if isinstance(coordinator, CloudCoordinator):
+        entry.async_on_unload(async_track_sw_version(hass, coordinator))
     return True
 
 

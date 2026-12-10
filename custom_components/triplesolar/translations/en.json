@@ -443,6 +443,11 @@
       "sc_enable": {
         "name": "Cooling"
       }
+    },
+    "update": {
+      "firmware": {
+        "name": "Firmware"
+      }
     }
   }
 }

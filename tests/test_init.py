@@ -7,9 +7,10 @@ from unittest.mock import AsyncMock, patch
 
 import pytest
 from homeassistant.config_entries import ConfigEntryState
-from homeassistant.const import CONF_HOST, CONF_PORT, STATE_UNAVAILABLE
+from homeassistant.const import CONF_HOST, CONF_PORT, STATE_OFF, STATE_ON, STATE_UNAVAILABLE
 from homeassistant.core import HomeAssistant
 from homeassistant.exceptions import HomeAssistantError
+from homeassistant.helpers import device_registry as dr
 from homeassistant.helpers import entity_registry as er
 from homeassistant.util import dt as dt_util
 from pytest_homeassistant_custom_component.common import MockConfigEntry
@@ -24,10 +25,24 @@ from custom_components.triplesolar.const import (
     CONNECTION_MODBUS_TCP,
     DOMAIN,
 )
+from custom_components.triplesolar.release_notes import Release, ReleaseNotesError
 
 from .fakes import FakeModbusServer, sample_registers
 
 pytestmark = pytest.mark.usefixtures("socket_enabled")
+
+LATEST = Release("2026.12.01.1", "https://kennisbank.triplesolar.eu/release-notes/release-notes-202612011")
+RN = "custom_components.triplesolar.update.ReleaseNotesClient"
+
+
+@pytest.fixture(autouse=True)
+def release_notes():
+    """Kein Abruf der echten Kennisbank; Tests ändern ``latest`` nach Bedarf."""
+    with (
+        patch(f"{RN}.latest", AsyncMock(return_value=LATEST)) as latest,
+        patch(f"{RN}.notes", AsyncMock(return_value="## Nieuwe features")),
+    ):
+        yield latest
 
 
 @pytest.fixture
@@ -349,3 +364,84 @@ async def test_cloud_diagnostics_hide_heat_pump_id(hass: HomeAssistant) -> None:
     diag = await async_get_config_entry_diagnostics(hass, entry)
     assert secret not in repr(diag)
     assert secret not in entry.runtime_data.name
+
+
+def cloud_entry(hass: HomeAssistant) -> MockConfigEntry:
+    entry = MockConfigEntry(
+        domain=DOMAIN,
+        unique_id="cloud-HP1",
+        data={
+            CONF_CONNECTION: CONNECTION_CLOUD,
+            CONF_HEAT_PUMP_ID: "HP1",
+            "email": "a@b.de",
+            "password": "x",
+        },
+    )
+    entry.add_to_hass(hass)
+    return entry
+
+
+def sw_version(hass: HomeAssistant, entry: MockConfigEntry) -> str | None:
+    (device,) = dr.async_entries_for_config_entry(dr.async_get(hass), entry.entry_id)
+    return device.sw_version
+
+
+async def test_cloud_firmware_update(hass: HomeAssistant, hass_ws_client) -> None:
+    entry = cloud_entry(hass)
+    status = AsyncMock(return_value={"id": "HP1", "softwareVersion": "2026.09.08.1"})
+    with (
+        patch("custom_components.triplesolar.CloudClient.status", status),
+        patch("custom_components.triplesolar.CloudClient.energy_totals", AsyncMock(return_value={})),
+    ):
+        assert await hass.config_entries.async_setup(entry.entry_id)
+        await hass.async_block_till_done()
+
+        assert sw_version(hass, entry) == "2026.09.08.1"
+        update = er.async_get(hass).async_get_entity_id("update", DOMAIN, "cloud-HP1-firmware")
+        state = hass.states.get(update)
+        assert state.state == STATE_ON
+        assert state.attributes["installed_version"] == "2026.09.08.1"
+        assert state.attributes["latest_version"] == "2026.12.01.1"
+        assert state.attributes["release_url"] == LATEST.url
+
+        client = await hass_ws_client(hass)
+        await client.send_json({"id": 1, "type": "update/release_notes", "entity_id": update})
+        assert (await client.receive_json())["result"] == "## Nieuwe features"
+
+        # Die Anlage hat sich selbst aktualisiert: Gerät und Entity ziehen nach.
+        status.return_value = {"id": "HP1", "softwareVersion": "2026.12.01.1"}
+        await entry.runtime_data.async_refresh()
+        await hass.async_block_till_done()
+
+    assert sw_version(hass, entry) == "2026.12.01.1"
+    assert hass.states.get(update).state == STATE_OFF
+
+
+async def test_cloud_without_release_notes(hass: HomeAssistant, release_notes) -> None:
+    # Kennisbank weg oder umgebaut: nur das Update-Entity fehlt, die Cloud läuft.
+    release_notes.side_effect = ReleaseNotesError("HTTP 503")
+    entry = cloud_entry(hass)
+    with (
+        patch(
+            "custom_components.triplesolar.CloudClient.status",
+            AsyncMock(return_value={"id": "HP1", "softwareVersion": "2026.09.08.1"}),
+        ),
+        patch("custom_components.triplesolar.CloudClient.energy_totals", AsyncMock(return_value={})),
+    ):
+        assert await hass.config_entries.async_setup(entry.entry_id)
+        await hass.async_block_till_done()
+
+    registry = er.async_get(hass)
+    update = registry.async_get_entity_id("update", DOMAIN, "cloud-HP1-firmware")
+    assert hass.states.get(update).state == STATE_UNAVAILABLE
+    version = registry.async_get_entity_id("sensor", DOMAIN, "cloud-HP1-software_version")
+    assert hass.states.get(version).state == "2026.09.08.1"
+
+
+async def test_modbus_has_no_update_entity(hass: HomeAssistant, server: FakeModbusServer) -> None:
+    entry = await setup_modbus(hass, server)
+    assert not [
+        e
+        for e in er.async_entries_for_config_entry(er.async_get(hass), entry.entry_id)
+        if e.domain == "update"
+    ]

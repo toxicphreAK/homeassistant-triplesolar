@@ -181,6 +181,16 @@ async def test_writes_reach_the_heat_pump(hass: HomeAssistant, server: FakeModbu
     await hass.services.async_call("number", "set_value", {"entity_id": budget, "value": 3500}, blocking=True)
     assert server.holding[0xB103] == 3500
 
+    # 0xB102 in Zehntelprozent; die Entität zeigt und nimmt weiterhin 0–100 %.
+    modulation = await enable(hass, entry, "number", "control_modulation")
+    state = hass.states.get(modulation)
+    assert (state.attributes["min"], state.attributes["max"], state.attributes["step"]) == (0, 100, 1)
+    await hass.services.async_call(
+        "number", "set_value", {"entity_id": modulation, "value": 50}, blocking=True
+    )
+    assert server.holding[0xB102] == 500
+    assert hass.states.get(modulation).state == "50.0"
+
 
 @pytest.mark.usefixtures("write_platforms")
 async def test_write_out_of_range_is_rejected(hass: HomeAssistant, server: FakeModbusServer) -> None:

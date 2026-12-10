@@ -142,6 +142,13 @@ def test_encode_ranges() -> None:
     assert regs["dhw_normal_setpoint"].encode(52.5) == 525
     assert regs["dhw_profile_set"].encode(Profile.BLOCKED) == 0xFFFF
     assert regs["control_power_budget"].encode(65535) == 65535
+    # 0xB102 in Zehntelprozent, Bereich weiterhin 0–100 %.
+    assert regs["control_modulation"].encode(50) == 500
+    assert regs["control_modulation"].decode(500) == 50
+    assert regs["control_modulation"].encode(100) == 1000
+    for out_of_range in (100.5, -1):
+        with pytest.raises(ValueError):
+            regs["control_modulation"].encode(out_of_range)
     with pytest.raises(ValueError):
         regs["dhw_normal_setpoint"].encode(75)  # > 70 °C
     with pytest.raises(ValueError):

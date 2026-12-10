@@ -289,7 +289,8 @@ def _holding() -> list[Register]:
     regs += _dhw_profile("comfort", 0x3800)
     regs += [
         Register("control_operating_mode", 0xB101, HO, enum=OperatingMode, minimum=0, maximum=2),
-        Register("control_modulation", 0xB102, HO, minimum=0, maximum=100),
+        # Laut Doku „(0 … 100) × 10": Zehntelprozent, wie die Modulation der Warmwasserprofile.
+        Register("control_modulation", 0xB102, HO, scale=10, minimum=0, maximum=100),
         Register("control_power_budget", 0xB103, HO, signed=False, minimum=0, maximum=65535),
     ]
     return regs

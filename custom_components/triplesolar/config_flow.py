@@ -22,7 +22,14 @@ from homeassistant.helpers.selector import (
     SelectSelectorMode,
 )
 
-from .cloud import CloudAuthError, CloudClient, CloudError, CloudHeatPump, CloudRejectedError
+from .cloud import (
+    CloudAuthError,
+    CloudClient,
+    CloudError,
+    CloudHeatPump,
+    CloudRejectedError,
+    cloud_entry_title,
+)
 from .const import (
     CONF_CLIENT_CERT,
     CONF_CLIENT_KEY,
@@ -317,7 +324,7 @@ class TripleSolarConfigFlow(ConfigFlow, domain=DOMAIN):
         await self.async_set_unique_id(f"cloud-{pump.id}")
         self._abort_if_unique_id_configured()
         return self.async_create_entry(
-            title=f"{pump.name} (Cloud)",
+            title=cloud_entry_title(pump.name),
             data={CONF_CONNECTION: CONNECTION_CLOUD, CONF_HEAT_PUMP_ID: pump.id, **self._cloud_login},
         )
 

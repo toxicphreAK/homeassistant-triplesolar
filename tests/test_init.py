@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import logging
 import re
 from datetime import timedelta
 from functools import partial
@@ -734,6 +735,82 @@ async def test_cloud_diagnostics_hide_heat_pump_id(hass: HomeAssistant) -> None:
     diag = await async_get_config_entry_diagnostics(hass, entry)
     assert secret not in repr(diag)
     assert secret not in entry.runtime_data.name
+
+
+def titled_cloud_entry(hass: HomeAssistant, heat_pump_id: str, title: str) -> MockConfigEntry:
+    entry = MockConfigEntry(
+        domain=DOMAIN,
+        title=title,
+        unique_id=f"cloud-{heat_pump_id}",
+        data={
+            CONF_CONNECTION: CONNECTION_CLOUD,
+            CONF_HEAT_PUMP_ID: heat_pump_id,
+            "email": "a@b.de",
+            "password": "x",
+        },
+    )
+    entry.add_to_hass(hass)
+    return entry
+
+
+async def test_cloud_failure_never_shows_heat_pump_id(
+    hass: HomeAssistant, caplog: pytest.LogCaptureFixture
+) -> None:
+    """Pumpe ohne Namen, Eintrag aus einer Version mit der ID im Titel, Abruf scheitert."""
+    secret = "ciu7Hq2LmZx9p8u"
+    caplog.set_level(logging.DEBUG)
+    entry = titled_cloud_entry(hass, secret, f"{secret} (Cloud)")
+    failing = False
+
+    async def post_json(_client, path: str, body: dict, *, auth: bool) -> dict:
+        # Ersetzt nur den HTTP-Teil — Fehlerbehandlung und Maskierung laufen echt.
+        if path == "/auth/login":
+            return {"accessToken": "token"}
+        if failing:
+            return {"errors": [{"message": f"heat pump {body['variables']['id']} unreachable"}]}
+        return {"data": {"heatPump": {"id": secret}, "timeSeries": {"data": []}}}
+
+    with patch("custom_components.triplesolar.cloud.CloudClient._post_json", post_json):
+        assert await hass.config_entries.async_setup(entry.entry_id)
+        await hass.async_block_till_done()
+        coordinator = entry.runtime_data
+        failing = True
+        await coordinator.async_refresh()
+        await hass.async_block_till_done()
+
+    assert isinstance(coordinator.last_exception, UpdateFailed)
+    assert "heat pump ciu…p8u unreachable" in str(coordinator.last_exception)
+    assert entry.title == "ciu…p8u (Cloud)"
+    assert secret not in coordinator.name
+    assert "Error fetching" in caplog.text
+    assert secret not in caplog.text
+    # Kennungen behalten die volle ID — keine Migration der Registry.
+    assert entry.unique_id == f"cloud-{secret}"
+    assert entry.data[CONF_HEAT_PUMP_ID] == secret
+    (device,) = dr.async_entries_for_config_entry(dr.async_get(hass), entry.entry_id)
+    assert device.identifiers == {(DOMAIN, f"cloud-{secret}")}
+
+
+@pytest.mark.parametrize(
+    ("heat_pump_id", "title", "expected"),
+    [
+        ("HP-SECRET-4711", "HP-SECRET-4711 (Cloud)", "HP-…711 (Cloud)"),
+        ("HP1", "HP1 (Cloud)", "… (Cloud)"),
+        ("HP-SECRET-4711", "Wärmepumpe Keller", "Wärmepumpe Keller"),  # vom Nutzer umbenannt
+        ("HP-SECRET-4711", "Dach (Cloud)", "Dach (Cloud)"),  # Name aus myTripleSolar
+    ],
+)
+async def test_cloud_title_with_id_is_masked_on_setup(
+    hass: HomeAssistant, heat_pump_id: str, title: str, expected: str
+) -> None:
+    entry = titled_cloud_entry(hass, heat_pump_id, title)
+    with (
+        patch("custom_components.triplesolar.CloudClient.status", AsyncMock(return_value={})),
+        patch("custom_components.triplesolar.CloudClient.energy_totals", AsyncMock(return_value={})),
+    ):
+        assert await hass.config_entries.async_setup(entry.entry_id)
+        await hass.async_block_till_done()
+    assert entry.title == expected
 
 
 def cloud_entry(hass: HomeAssistant) -> MockConfigEntry:

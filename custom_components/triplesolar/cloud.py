@@ -31,6 +31,10 @@ from yarl import URL
 
 BASE_URL = "https://my.triplesolar.eu"
 REFRESH_MARGIN_S = 15
+# Sichtbare Zeichen am Anfang und Ende einer maskierten Wärmepumpen-ID; IDs
+# bis MASK_MIN_LEN Zeichen werden ganz verborgen (sonst bliebe kaum etwas geheim).
+MASK_KEEP = 3
+MASK_MIN_LEN = 8
 
 QUERY_HEAT_PUMPS = """
 query HeatPumps {
@@ -127,6 +131,23 @@ class CloudHeatPump:
     is_online: bool | None
 
 
+def mask_id(heat_pump_id: str) -> str:
+    """Wärmepumpen-ID für Titel, Auswahlliste, Log und Fehlermeldungen.
+
+    Laut myTripleSolar „gewährt die ID Zugriff auf die Wärmepumpe" — außerhalb
+    von ``entry.data``, ``unique_id`` und Geräte-Kennung erscheint sie nur so:
+    Anfang und Ende zum Wiedererkennen, die Mitte nie.
+    """
+    if len(heat_pump_id) <= MASK_MIN_LEN:
+        return "…"
+    return f"{heat_pump_id[:MASK_KEEP]}…{heat_pump_id[-MASK_KEEP:]}"
+
+
+def cloud_entry_title(name: str) -> str:
+    """Titel des Config-Entrys einer Cloud-Wärmepumpe."""
+    return f"{name} (Cloud)"
+
+
 def jwt_expiry(token: str) -> float | None:
     """``exp`` aus einem JWT, ohne Signaturprüfung (die prüft der Server)."""
     try:
@@ -197,6 +218,19 @@ class CloudClient:
         self._refresh: str | None = None
         # Form der zuletzt abgerufenen Energie-Zeitreihe (``summarize_energy_series``).
         self.last_energy_series: dict[str, Any] | None = None
+        # Bekannte Wärmepumpen-IDs: in Fehlermeldungen nur maskiert.
+        self._hidden_ids: set[str] = set()
+
+    def _hide_id(self, heat_pump_id: str) -> None:
+        if heat_pump_id:
+            self._hidden_ids.add(heat_pump_id)
+
+    def _masked(self, text: str) -> str:
+        """``text`` mit jeder bekannten ID maskiert — längste zuerst, damit
+        eine ID, die eine andere enthält, nicht halb stehen bleibt."""
+        for heat_pump_id in sorted(self._hidden_ids, key=len, reverse=True):
+            text = text.replace(heat_pump_id, mask_id(heat_pump_id))
+        return text
 
     async def login(self) -> None:
         data = await self._post_json(
@@ -238,14 +272,16 @@ class CloudClient:
                 self._base + path, json=body, headers=headers, timeout=self._timeout
             ) as resp:
                 text = await resp.text()
+                # Erst maskieren, dann kürzen: sonst bliebe eine angeschnittene ID stehen.
+                detail = self._masked(text)[:200]
                 if resp.status == 403 and "unknown origin" in text.lower():
-                    raise CloudRejectedError(f"{path}: HTTP 403 {text[:200]} (Herkunftsprüfung)")
+                    raise CloudRejectedError(f"{path}: HTTP 403 {detail} (Herkunftsprüfung)")
                 if resp.status in (400, 401, 403):
-                    raise CloudAuthError(f"{path}: HTTP {resp.status} {text[:200]}")
+                    raise CloudAuthError(f"{path}: HTTP {resp.status} {detail}")
                 if resp.status >= 300:
-                    raise CloudError(f"{path}: HTTP {resp.status} {text[:200]}")
+                    raise CloudError(f"{path}: HTTP {resp.status} {detail}")
         except (aiohttp.ClientError, TimeoutError) as exc:
-            raise CloudError(f"{path}: {exc}") from exc
+            raise CloudError(self._masked(f"{path}: {exc}")) from exc
         try:
             return json.loads(text)
         except ValueError as exc:
@@ -268,7 +304,7 @@ class CloudClient:
                 continue
             errors = result.get("errors")
             if errors:
-                raise CloudError("; ".join(str(e.get("message", e)) for e in errors))
+                raise CloudError(self._masked("; ".join(str(e.get("message", e)) for e in errors)))
             data = result.get("data")
             if not isinstance(data, dict):
                 raise CloudError("GraphQL-Antwort ohne data")
@@ -277,14 +313,20 @@ class CloudClient:
 
     async def heat_pumps(self) -> list[CloudHeatPump]:
         data = await self.graphql(QUERY_HEAT_PUMPS)
-        return [
-            CloudHeatPump(str(hp["id"]), hp.get("name") or str(hp["id"]), hp.get("isOnline"))
-            for hp in data.get("heatPumps") or []
-        ]
+        pumps = []
+        for hp in data.get("heatPumps") or []:
+            heat_pump_id = str(hp["id"])
+            self._hide_id(heat_pump_id)
+            # Ohne Namen in myTripleSolar: die maskierte ID — der Name landet im Titel.
+            pumps.append(
+                CloudHeatPump(heat_pump_id, hp.get("name") or mask_id(heat_pump_id), hp.get("isOnline"))
+            )
+        return pumps
 
     async def status(self, heat_pump_id: str, *, refresh: bool = False) -> dict[str, Any]:
         """Momentaufnahme. ``refresh=True`` holt live von der Anlage (über
         SIM/VPN) — nur selten verwenden, nicht bei jedem Abruf."""
+        self._hide_id(heat_pump_id)
         data = await self.graphql(QUERY_STATUS, {"id": heat_pump_id, "refresh": refresh})
         hp = data.get("heatPump")
         if not isinstance(hp, dict):
@@ -299,6 +341,7 @@ class CloudClient:
         längeren Cloud-Ausfall der Anlage noch ein Wert im Fenster. Die Form
         der Antwort steht danach in ``last_energy_series``.
         """
+        self._hide_id(heat_pump_id)
         now = now or datetime.now(UTC)
         until = now.replace(minute=0, second=0, microsecond=0) + timedelta(hours=1)
         start = _iso(until - timedelta(hours=48))

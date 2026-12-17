@@ -24,10 +24,14 @@ from custom_components.triplesolar.cloud import (
     _iso,
     jwt_expiry,
     latest_energy_totals,
+    mask_id,
 )
 from custom_components.triplesolar.const import CONF_CONNECTION, CONF_HEAT_PUMP_ID, CONNECTION_CLOUD, DOMAIN
 from custom_components.triplesolar.coordinator import CloudCoordinator
 from custom_components.triplesolar.diagnostics import async_get_config_entry_diagnostics
+
+SECRET_ID = "ciu7Hq2LmZx9p8u"
+MASKED_ID = "ciu…p8u"
 
 pytestmark = pytest.mark.usefixtures("socket_enabled")
 
@@ -64,6 +68,8 @@ class FakeCloud:
             },
             {"timestamp": "2026-10-09T11:00:00Z", "__typename": "Other"},
         ]
+        self.pumps: list[dict] = [{"id": "HP1", "name": "Dach", "isOnline": True}]
+        self.graphql_http_error: int | None = None
 
     @web.middleware
     async def check_origin(self, request: web.Request, handler):
@@ -97,14 +103,17 @@ class FakeCloud:
         body = await request.json()
         self.queries.append(body)
         q = body["query"]
+        if self.graphql_http_error:
+            hp_id = body["variables"].get("id")
+            return web.Response(status=self.graphql_http_error, text=f"internal error for {hp_id}")
         if "heatPumps" in q:
-            return web.json_response(
-                {"data": {"heatPumps": [{"id": "HP1", "name": "Dach", "isOnline": True}]}}
-            )
+            return web.json_response({"data": {"heatPumps": self.pumps}})
         if "HeatPumpStatus" in q:
             hp_id = body["variables"]["id"]
             if hp_id != self.heat_pump_id:
-                return web.json_response({"data": {"heatPump": None}, "errors": [{"message": "not found"}]})
+                return web.json_response(
+                    {"data": {"heatPump": None}, "errors": [{"message": f"heat pump {hp_id} not found"}]}
+                )
             return web.json_response({"data": {"heatPump": {"id": hp_id, "softwareVersion": "2026.09.08.1"}}})
         if "timeSeries" in q:
             # Wie der echte Server: die Zeitreihe trägt die Wärmepumpen-ID.
@@ -136,7 +145,6 @@ def client_for(fake: FakeCloud, password: str = "geheim") -> CloudClient:
     return CloudClient(fake.session, "a@b.de", password, base_url=fake.url)
 
 
-SECRET_ID = "HP-SECRET-4711"
 NOW = datetime(2026, 10, 9, 11, 20, tzinfo=UTC)
 NO_VALUES = dict.fromkeys(ENERGY_FIELDS, 0)
 
@@ -195,6 +203,50 @@ async def test_relogin_after_server_side_logout(cloud: FakeCloud) -> None:
 async def test_graphql_error(cloud: FakeCloud) -> None:
     with pytest.raises(CloudError, match="not found"):
         await client_for(cloud).status("HP2")
+
+
+async def test_heat_pump_without_name_shows_masked_id(cloud: FakeCloud) -> None:
+    cloud.pumps = [{"id": SECRET_ID, "name": None, "isOnline": False}]
+    (pump,) = await client_for(cloud).heat_pumps()
+    assert (pump.id, pump.name) == (SECRET_ID, MASKED_ID)
+
+
+async def test_graphql_error_masks_heat_pump_id(cloud: FakeCloud) -> None:
+    with pytest.raises(CloudError) as exc_info:
+        await client_for(cloud).status(SECRET_ID)
+    assert SECRET_ID not in str(exc_info.value)
+    assert f"heat pump {MASKED_ID} not found" in str(exc_info.value)
+
+
+@pytest.mark.parametrize("status", [401, 500])
+async def test_http_error_text_masks_heat_pump_id(cloud: FakeCloud, status: int) -> None:
+    cloud.graphql_http_error = status
+    client = client_for(cloud)
+    with pytest.raises(CloudError) as exc_info:
+        await client.energy_totals(SECRET_ID)
+    assert SECRET_ID not in str(exc_info.value)
+    assert f"internal error for {MASKED_ID}" in str(exc_info.value)
+
+
+async def test_http_error_masks_ids_from_heat_pump_list(cloud: FakeCloud) -> None:
+    # Schon die Auswahlliste macht eine ID bekannt — auch spätere Fehler ohne
+    # diese ID als Variable zeigen sie nur maskiert.
+    cloud.pumps = [{"id": SECRET_ID, "name": "Dach", "isOnline": True}]
+    client = client_for(cloud)
+    await client.heat_pumps()
+    cloud.graphql_http_error = 500
+    with pytest.raises(CloudError) as exc_info:
+        await client.graphql("query X { x }", {"id": f"{SECRET_ID}-tail"})
+    assert SECRET_ID not in str(exc_info.value)
+    assert f"{MASKED_ID}-tail" in str(exc_info.value)
+
+
+@pytest.mark.parametrize(
+    ("heat_pump_id", "masked"),
+    [(SECRET_ID, MASKED_ID), ("abcdefghi", "abc…ghi"), ("abcdefgh", "…"), ("HP1", "…"), ("", "…")],
+)
+def test_mask_id(heat_pump_id: str, masked: str) -> None:
+    assert mask_id(heat_pump_id) == masked
 
 
 async def test_energy_totals(cloud: FakeCloud) -> None:

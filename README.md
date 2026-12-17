@@ -71,6 +71,11 @@ abgeschotteten Netz — jeder im Segment kann dann Profile und Sollwerte schreib
 E-Mail und Passwort von myTripleSolar. Bei mehreren Anlagen im Konto wird gewählt. Abgelehnte
 Anmeldung → Home Assistant fragt nach dem neuen Passwort (Reauth).
 
+**Wärmepumpen-ID:** Sie gewährt laut myTripleSolar Zugriff auf die Anlage. Hat die Anlage dort
+keinen Namen, zeigen Auswahlliste und Titel die ID nur maskiert (`ciu…p8u`); auch in Logs und
+Fehlermeldungen steht sie nur so, in den Diagnosedaten gar nicht. Ältere Einträge mit der vollen
+ID im Titel benennt die Integration beim Start um.
+
 **Letzte Übertragung:** Die Cloud liefert den Stand, den die Anlage zuletzt gesendet hat.
 Bricht deren Verbindung ab (SIM, offline), bleiben alle Cloud-Werte stehen; der
 Diagnose-Sensor „Letzte Übertragung" zeigt, wie alt sie sind.

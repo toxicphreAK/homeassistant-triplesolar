@@ -384,8 +384,9 @@ class CloudCoordinator(DataUpdateCoordinator[dict[str, Any]]):
             hass,
             _LOGGER,
             config_entry=entry,
-            # Ohne die ID: sie „gewährt Zugriff auf die Wärmepumpe" und landet
-            # sonst bei jedem Abruffehler im Log.
+            # Der Name steht in jeder Logzeile des Abrufs. Der Titel trägt die
+            # ID („gewährt Zugriff auf die Wärmepumpe") nur maskiert — dafür
+            # sorgen Config-Flow und async_setup_entry.
             name=f"{DOMAIN} cloud {entry.title}",
             update_interval=timedelta(seconds=scan),
         )

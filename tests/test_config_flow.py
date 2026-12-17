@@ -227,6 +227,35 @@ async def test_cloud_flow_choose_pump(hass: HomeAssistant) -> None:
     assert result["data"][CONF_HEAT_PUMP_ID] == "HP2"
 
 
+async def test_cloud_flow_pump_without_name_shows_masked_id(hass: HomeAssistant) -> None:
+    # Über das echte heat_pumps(): der Rückfall auf die ID passiert im Client.
+    secret = "ciu7Hq2LmZx9p8u"
+    pumps = {
+        "heatPumps": [
+            {"id": secret, "name": None, "isOnline": True},
+            {"id": "HP2", "name": "Garage", "isOnline": False},
+        ]
+    }
+    with (
+        patch(f"{CF}.CloudClient.login", AsyncMock()),
+        patch(f"{CF}.CloudClient.graphql", AsyncMock(return_value=pumps)),
+        patch("custom_components.triplesolar.async_setup_entry", AsyncMock(return_value=True)),
+    ):
+        result = await start(hass, CONNECTION_CLOUD)
+        result = await hass.config_entries.flow.async_configure(
+            result["flow_id"], {"email": "a@b.de", "password": "x"}
+        )
+        assert result["step_id"] == "cloud_select"
+        options = result["data_schema"].schema[CONF_HEAT_PUMP_ID].config["options"]
+        assert options == [{"value": secret, "label": "ciu…p8u"}, {"value": "HP2", "label": "Garage"}]
+        result = await hass.config_entries.flow.async_configure(
+            result["flow_id"], {CONF_HEAT_PUMP_ID: secret}
+        )
+    assert result["title"] == "ciu…p8u (Cloud)"
+    assert result["data"][CONF_HEAT_PUMP_ID] == secret
+    assert result["result"].unique_id == f"cloud-{secret}"
+
+
 async def test_cloud_flow_invalid_auth(hass: HomeAssistant) -> None:
     with patch(f"{CF}.CloudClient.login", AsyncMock(side_effect=CloudAuthError("401"))):
         result = await start(hass, CONNECTION_CLOUD)

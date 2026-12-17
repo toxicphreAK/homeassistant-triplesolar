@@ -7,8 +7,8 @@ from homeassistant.const import Platform
 from homeassistant.core import HomeAssistant
 from homeassistant.helpers.aiohttp_client import async_get_clientsession
 
-from .cloud import CloudClient
-from .const import CONF_CONNECTION, CONNECTION_CLOUD
+from .cloud import CloudClient, cloud_entry_title, mask_id
+from .const import CONF_CONNECTION, CONF_HEAT_PUMP_ID, CONNECTION_CLOUD
 from .coordinator import CloudCoordinator, ModbusCoordinator, async_create_modbus_client
 from .entity import async_track_sw_version
 
@@ -32,6 +32,7 @@ def platforms_for(entry: ConfigEntry) -> list[Platform]:
 async def async_setup_entry(hass: HomeAssistant, entry: TripleSolarConfigEntry) -> bool:
     coordinator: ModbusCoordinator | CloudCoordinator
     if entry.data[CONF_CONNECTION] == CONNECTION_CLOUD:
+        _async_mask_cloud_title(hass, entry)
         client = CloudClient(async_get_clientsession(hass), entry.data["email"], entry.data["password"])
         coordinator = CloudCoordinator(hass, entry, client)
     else:
@@ -46,6 +47,18 @@ async def async_setup_entry(hass: HomeAssistant, entry: TripleSolarConfigEntry) 
     if isinstance(coordinator, CloudCoordinator):
         entry.async_on_unload(async_track_sw_version(hass, coordinator))
     return True
+
+
+def _async_mask_cloud_title(hass: HomeAssistant, entry: TripleSolarConfigEntry) -> None:
+    """Vorgabetitel ``"<ID> (Cloud)"`` früherer Versionen maskieren.
+
+    Hatte die Wärmepumpe in myTripleSolar keinen Namen, stand die volle ID im
+    Titel und damit im Coordinator-Namen und jeder Logzeile. Ein vom Nutzer
+    vergebener Titel bleibt, wie er ist. Vor dem Coordinator aufrufen.
+    """
+    heat_pump_id = entry.data[CONF_HEAT_PUMP_ID]
+    if entry.title == cloud_entry_title(heat_pump_id):
+        hass.config_entries.async_update_entry(entry, title=cloud_entry_title(mask_id(heat_pump_id)))
 
 
 async def async_unload_entry(hass: HomeAssistant, entry: TripleSolarConfigEntry) -> bool:

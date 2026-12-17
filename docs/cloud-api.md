@@ -31,7 +31,9 @@ Das Frontend erneuert 15 s vor Ablauf. Weitere Endpunkte unter `/auth/`:
 
 Die Wärmepumpen-ID steht im Pfad `https://my.triplesolar.eu/heat-pump/<ID>`. Das
 Frontend warnt: **„Die Wärmepumpen-ID gewährt Zugriff auf die Wärmepumpe"** — sie gehört
-nicht in Logs, Screenshots oder ein öffentliches Repo.
+nicht in Logs, Screenshots oder ein öffentliches Repo. Die Integration zeigt sie außerhalb
+von `entry.data`, `unique_id` und Geräte-Kennung nur maskiert (`mask_id()` in `cloud.py`:
+erste und letzte drei Zeichen, bis 8 Zeichen nur `…`) — auch in Fehlertexten der Cloud.
 
 ## Verwendete Abfragen
 

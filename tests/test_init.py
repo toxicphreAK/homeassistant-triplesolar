@@ -23,25 +23,35 @@ from homeassistant.core import HomeAssistant
 from homeassistant.exceptions import HomeAssistantError
 from homeassistant.helpers import device_registry as dr
 from homeassistant.helpers import entity_registry as er
+from homeassistant.helpers.entity_platform import async_get_platforms
 from homeassistant.helpers.update_coordinator import UpdateFailed
 from homeassistant.util import dt as dt_util
 from pytest_homeassistant_custom_component.common import MockConfigEntry, async_fire_time_changed
 
 from custom_components.triplesolar import MODBUS_PLATFORMS, MODBUS_WRITE_PLATFORMS
+from custom_components.triplesolar.cloud import CloudError
 from custom_components.triplesolar.const import (
+    CONF_CLIENT_CERT,
+    CONF_CLIENT_KEY,
     CONF_CONNECTION,
     CONF_HEAT_PUMP_ID,
+    CONF_HOSTNAME,
     CONF_MODULES,
+    CONF_ROOT_CA,
     CONF_UNIT_ID,
     CONNECTION_CLOUD,
     CONNECTION_MODBUS_TCP,
+    CONNECTION_MODBUS_TLS,
     CONTROL_KEEP_ALIVE_S,
+    DEFAULT_MODBUS_SCAN_S,
     DOMAIN,
 )
+from custom_components.triplesolar.diagnostics import async_get_config_entry_diagnostics
 from custom_components.triplesolar.modbus import ModbusClient
+from custom_components.triplesolar.pairing import DiscoveryTimeout
 from custom_components.triplesolar.release_notes import Release, ReleaseNotesError
 
-from .fakes import FakeModbusServer, sample_registers
+from .fakes import HOSTNAME, FakeModbusServer, FakePki, sample_registers
 
 pytestmark = pytest.mark.usefixtures("socket_enabled")
 
@@ -319,33 +329,223 @@ async def test_device_failure_survives_total_failure_without_second_warning(
     assert caplog.text.count("Gerätefehler (Modbus-Exception 4)") == 1
 
 
-async def retry_setup(hass: HomeAssistant) -> None:
-    """Den nächsten Einrichtungsversuch vorspulen (Backoff höchstens 80 s)."""
-    async_fire_time_changed(hass, dt_util.utcnow() + timedelta(seconds=200))
+async def next_scan(hass: HomeAssistant) -> None:
+    """Den nächsten regulären Abruf vorspulen (Abfrageintervall, kein Backoff)."""
+    async_fire_time_changed(hass, dt_util.utcnow() + timedelta(seconds=DEFAULT_MODBUS_SCAN_S + 1))
     await hass.async_block_till_done(wait_background_tasks=True)
 
 
-async def test_device_failure_everywhere_retries_setup(
+async def test_device_failure_everywhere_loads_and_retries(
     hass: HomeAssistant, server: FakeModbusServer, caplog: pytest.LogCaptureFixture
 ) -> None:
-    """Jeder Neuversuch baut einen neuen Coordinator — und warnt trotzdem nicht je Register."""
+    """Der Eintrag lädt trotzdem, warnt nicht je Register und liest im Abfrageintervall weiter."""
     server.device_failures.update(server.input, server.holding)
-    entry = await setup_modbus(hass, server, loads=False)
-    assert entry.state is ConfigEntryState.SETUP_RETRY
+    entry = await setup_modbus(hass, server)
+    coordinator = entry.runtime_data
+    assert entry.state is ConfigEntryState.LOADED
+    assert not coordinator.last_update_success
+    assert hass.states.get(eid(hass, "sensor", "room_temp")).state == STATE_UNAVAILABLE
     assert "Gerätefehler (Modbus-Exception 4)" not in caplog.text
 
     server.requests.clear()
-    await retry_setup(hass)
-    assert server.requests  # der Neuversuch hat gelesen
-    assert entry.state is ConfigEntryState.SETUP_RETRY
+    await next_scan(hass)
+    assert server.requests  # der reguläre Abruf hat gelesen
+    assert not coordinator.last_update_success
     assert "Gerätefehler (Modbus-Exception 4)" not in caplog.text
 
     # Antwortet der Rest wieder, warnt nur das weiter scheiternde Register.
     server.device_failures = {0x121}
-    await retry_setup(hass)
-    assert entry.state is ConfigEntryState.LOADED
+    await next_scan(hass)
+    assert coordinator.last_update_success
+    assert hass.states.get(eid(hass, "sensor", "room_temp")).state == "21.1"
     assert caplog.text.count("Gerätefehler (Modbus-Exception 4)") == 1
     assert caplog.text.count(DEVICE_FAILURE_WARNING) == 1
+
+
+FIRST_FETCH_FAILED = "Erster Abruf der Wärmepumpe fehlgeschlagen"
+ANSWERS_AGAIN = "Die Wärmepumpe antwortet wieder"
+
+
+def log_levels(caplog: pytest.LogCaptureFixture, text: str) -> list[int]:
+    return [r.levelno for r in caplog.records if text in r.getMessage()]
+
+
+@pytest.fixture
+async def any_server(request):
+    """Fake-Server per TCP oder, mit ``tls=True`` (indirekt parametrisiert), per TLS."""
+    pki = FakePki() if request.param else None
+    inp, hold = sample_registers()
+    srv = await FakeModbusServer(inp, hold, ssl_context=pki.server_context() if pki else None).start()
+    srv.pki = pki
+    yield srv
+    await srv.stop()
+
+
+async def setup_modbus_any(hass: HomeAssistant, server: FakeModbusServer) -> MockConfigEntry:
+    if server.pki is None:
+        return await setup_modbus(hass, server)
+    cert, key = server.pki.client_credentials()
+    tls = {
+        CONF_CONNECTION: CONNECTION_MODBUS_TLS,
+        CONF_HOSTNAME: HOSTNAME,
+        CONF_ROOT_CA: server.pki.ca_pem,
+        CONF_CLIENT_CERT: cert,
+        CONF_CLIENT_KEY: key,
+    }
+    return await setup_modbus(hass, server, **tls)
+
+
+def entry_states(hass: HomeAssistant, entry: MockConfigEntry) -> dict[str, str]:
+    """Zustand jeder eingeschalteten Entität des Eintrags."""
+    registry_entries = er.async_entries_for_config_entry(er.async_get(hass), entry.entry_id)
+    return {e.unique_id: hass.states.get(e.entity_id).state for e in registry_entries if not e.disabled}
+
+
+@pytest.mark.usefixtures("write_platforms")
+@pytest.mark.parametrize("any_server", [False, True], ids=["tcp", "tls"], indirect=True)
+@pytest.mark.parametrize("failure", ["no_answer", "exception"])
+async def test_modbus_loads_although_unit_does_not_answer(
+    hass: HomeAssistant, any_server: FakeModbusServer, failure: str, caplog: pytest.LogCaptureFixture
+) -> None:
+    """Nur ein geladener Eintrag bietet Diagnosedaten an — also laden, nicht neu versuchen."""
+    server = any_server
+    port = server.port
+    if failure == "no_answer":
+        await server.stop()
+        first_result = "Verbindungsfehler"
+    else:
+        server.device_failures.update(server.input, server.holding)
+        first_result = "Exception 4"
+
+    # Nach dem Verbindungsfehler sucht TLS die Anlage per mDNS — hier vergeblich.
+    with patch(
+        "custom_components.triplesolar.coordinator.discover_service",
+        AsyncMock(side_effect=DiscoveryTimeout("nichts")),
+    ):
+        entry = await setup_modbus_any(hass, server)
+        coordinator = entry.runtime_data
+        assert entry.state is ConfigEntryState.LOADED
+        assert coordinator.data is None
+        states = entry_states(hass, entry)
+        assert {"select", "number", "switch"} <= {
+            e.domain for e in er.async_entries_for_config_entry(er.async_get(hass), entry.entry_id)
+        }
+        assert set(states.values()) == {STATE_UNAVAILABLE}, states
+
+        # Keine Entität wirft ohne Daten, auch wenn HA sie doch abfragt.
+        for platform in async_get_platforms(hass, DOMAIN):
+            for entity in platform.entities.values():
+                _ = entity.state, entity.extra_state_attributes
+
+        # Der Blockbericht kommt einmal, als Warnung, mit Adresse je Block.
+        assert log_levels(caplog, FIRST_FETCH_FAILED) == [logging.WARNING]
+        assert f"input 0x0000 (Anzahl 21): {first_result}" in caplog.text
+        diag = await async_get_config_entry_diagnostics(hass, entry)
+        assert diag["last_success"] is None
+        assert diag["last_error"]
+        blocks = diag["read_blocks"]
+        assert blocks[0] == {"type": "input", "address": "0x0000", "count": 21, "result": first_result}
+        if failure == "no_answer":
+            assert {b["result"] for b in blocks[1:]} == {"nicht gelesen"}
+        else:
+            assert {b["result"] for b in blocks} == {"Exception 4"}
+        if server.pki is not None:
+            secrets = (entry.data[CONF_CLIENT_KEY], entry.data[CONF_CLIENT_CERT], entry.data[CONF_ROOT_CA])
+            assert not [s for s in secrets if s in repr(diag)]
+            assert "PRIVATE KEY" not in repr(diag)
+
+        # Weiter im Abfrageintervall, ohne den Bericht zu wiederholen.
+        await next_scan(hass)
+        assert not coordinator.last_update_success
+        assert caplog.text.count(FIRST_FETCH_FAILED) == 1
+
+        if failure == "no_answer":
+            await server.start(port)
+        else:
+            server.device_failures.clear()
+        await next_scan(hass)
+
+    assert coordinator.last_update_success
+    states = entry_states(hass, entry)
+    assert STATE_UNAVAILABLE not in states.values(), states
+    ident = HOSTNAME if server.pki is not None else "127.0.0.1"
+    assert states[f"{ident}-dhw_tank_temp"] == "45.2"
+    assert log_levels(caplog, ANSWERS_AGAIN) == [logging.INFO]
+    diag = await async_get_config_entry_diagnostics(hass, entry)
+    assert diag["last_success"] is not None
+    assert {b["result"] for b in diag["read_blocks"]} == {"ok"}
+
+    await next_scan(hass)
+    assert caplog.text.count(ANSWERS_AGAIN) == 1
+
+
+async def test_first_fetch_with_exception_2_and_otherwise_4_is_a_total_failure(
+    hass: HomeAssistant, server: FakeModbusServer, caplog: pytest.LogCaptureFixture
+) -> None:
+    """Exception 2 auf einem Block zählt nicht als Antwort — sonst gälte der Abruf als gelungen."""
+    for address in range(0x1A, 0x1E):  # Leistungsaufnahme: Exception 2
+        del server.input[address]
+    server.device_failures.update(server.input, server.holding)  # der Rest: Exception 4
+    entry = await setup_modbus(hass, server)
+    coordinator = entry.runtime_data
+    assert entry.state is ConfigEntryState.LOADED
+    assert not coordinator.last_update_success
+    assert coordinator.unsupported == set(POWER_KEYS)
+    states = entry_states(hass, entry)
+    assert set(states.values()) == {STATE_UNAVAILABLE}, states
+    assert log_levels(caplog, FIRST_FETCH_FAILED) == [logging.WARNING]
+    assert "input 0x001A (Anzahl 4): Exception 2" in caplog.text
+    assert "Gerätefehler (Modbus-Exception 4)" not in caplog.text
+
+    await next_scan(hass)
+    assert not coordinator.last_update_success
+    assert caplog.text.count(FIRST_FETCH_FAILED) == 1
+
+    server.device_failures.clear()
+    await next_scan(hass)
+    assert coordinator.last_update_success
+    assert hass.states.get(eid(hass, "sensor", "dhw_tank_temp")).state == "45.2"
+    assert hass.states.get(eid(hass, "sensor", "power_total")).state == STATE_UNAVAILABLE
+    assert log_levels(caplog, ANSWERS_AGAIN) == [logging.INFO]
+    assert "Gerätefehler (Modbus-Exception 4)" not in caplog.text
+
+
+async def test_modbus_diagnostics_report_each_read_block(
+    hass: HomeAssistant, server: FakeModbusServer, caplog: pytest.LogCaptureFixture
+) -> None:
+    """Exception 2 und 4 je Block, danach registerweise bzw. ausgelassen."""
+    for address in range(0x1A, 0x1E):  # Leistungsaufnahme, eigener Block
+        del server.input[address]
+    server.device_failures.add(0x121)  # ambient_temp, Block 0x120–0x124
+    entry = await setup_modbus(hass, server)
+    assert entry.runtime_data.last_update_success
+    assert FIRST_FETCH_FAILED not in caplog.text
+
+    def results(diag: dict) -> dict[str, str]:
+        return {b["address"]: b["result"] for b in diag["read_blocks"] if b["type"] == "input"}
+
+    diag = await async_get_config_entry_diagnostics(hass, entry)
+    assert diag["last_error"] is None
+    assert diag["last_success"] is not None
+    assert diag["device_failure_registers"] == ["ambient_temp"]
+    assert diag["unsupported_registers"] == sorted(POWER_KEYS)
+    assert results(diag)["0x001A"] == "Exception 2"
+    assert results(diag)["0x0120"] == "Exception 4"
+    assert results(diag)["0x0000"] == "ok"
+
+    await entry.runtime_data.async_refresh()
+    diag = await async_get_config_entry_diagnostics(hass, entry)
+    assert results(diag)["0x001A"] == "ausgelassen"
+    assert results(diag)["0x0120"] == "registerweise"
+
+
+async def test_cloud_setup_still_retries(hass: HomeAssistant) -> None:
+    """Die Cloud lädt bei einem Abruffehler weiterhin nicht, sondern versucht es erneut."""
+    entry = cloud_entry(hass)
+    with patch("custom_components.triplesolar.CloudClient.status", AsyncMock(side_effect=CloudError("down"))):
+        assert not await hass.config_entries.async_setup(entry.entry_id)
+        await hass.async_block_till_done()
+    assert entry.state is ConfigEntryState.SETUP_RETRY
 
 
 POWER_KEYS = ("power_total", "power_l1", "power_l2", "power_l3")
@@ -711,8 +911,6 @@ async def test_cloud_auth_failure_starts_reauth(hass: HomeAssistant) -> None:
 
 
 async def test_cloud_diagnostics_hide_heat_pump_id(hass: HomeAssistant) -> None:
-    from custom_components.triplesolar.diagnostics import async_get_config_entry_diagnostics
-
     secret = "HP-SECRET-4711"
     entry = MockConfigEntry(
         domain=DOMAIN,

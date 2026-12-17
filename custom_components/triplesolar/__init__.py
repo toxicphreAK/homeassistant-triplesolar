@@ -35,12 +35,16 @@ async def async_setup_entry(hass: HomeAssistant, entry: TripleSolarConfigEntry) 
         _async_mask_cloud_title(hass, entry)
         client = CloudClient(async_get_clientsession(hass), entry.data["email"], entry.data["password"])
         coordinator = CloudCoordinator(hass, entry, client)
+        await coordinator.async_config_entry_first_refresh()
     else:
         # Optionen (Unit-ID) haben Vorrang vor den Daten der Ersteinrichtung.
         modbus = await async_create_modbus_client(hass, {**entry.data, **entry.options})
         coordinator = ModbusCoordinator(hass, entry, modbus)
-
-    await coordinator.async_config_entry_first_refresh()
+        # Lädt auch, wenn die Anlage nicht antwortet: Diagnosedaten gibt es
+        # nur für geladene Einträge, und ohne sie lässt sich ein Lesefehler
+        # an einer fremden Anlage nicht klären. Die Entitäten sind dann nicht
+        # verfügbar, der Coordinator versucht es im Abfrageintervall weiter.
+        await coordinator.async_refresh()
     entry.runtime_data = coordinator
     entry.async_on_unload(entry.add_update_listener(_async_reload_on_options))
     await hass.config_entries.async_forward_entry_setups(entry, platforms_for(entry))

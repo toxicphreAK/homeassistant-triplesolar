@@ -93,6 +93,14 @@ wird gelesen — ändert sich ihr Aufbau, ist das Entity nicht verfügbar, der R
 Abfrageintervall (Modbus Standard 30 s, min. 10 s; Cloud 300 s, min. 120 s),
 Anzahl Module (2 = Duo), Unit-ID (Standard 1).
 
+### Fehlersuche
+
+Antwortet die Anlage beim Einrichten nicht oder nur mit Fehlern, lädt ein Modbus-Eintrag
+trotzdem; die Entitäten sind dann „nicht verfügbar", bis ein Abruf gelingt. Die
+Diagnosedaten (Integrationsseite, Menü des Eintrags → *Diagnosedaten herunterladen*) und eine einmalige Warnung im Log
+zeigen je Leseblock Adresse und Ergebnis des letzten Versuchs — beides hilft in einem
+Fehlerbericht. Schlüssel, Zertifikate und Zugangsdaten sind darin geschwärzt.
+
 ## Entitäten (Modbus)
 
 | Plattform | Entitäten | standardmäßig aus |

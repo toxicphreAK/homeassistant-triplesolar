@@ -161,11 +161,22 @@ ob ein Register fehlt.
   erneut einzeln gelesen. Solange ein Register des Blocks scheitert, wird der Block direkt
   registerweise gelesen; antworten wieder alle, wieder als Block. Beim Übergang in den Fehler
   warnt das Log einmal mit Registerschlüssel und Adresse. Scheitern in einem Abruf **alle**
-  Register mit Exception 4, ist der Abruf fehlgeschlagen (beim Einrichten: erneuter Versuch
-  später); dann warnt nur diese eine Fehlermeldung, nicht jedes Register, auch nicht bei jedem
-  Neuversuch. Ein Register, das schon vor dem Ausfall scheiterte und danach weiter scheitert,
-  wird nicht erneut gemeldet. Jede Exception-Meldung nennt Startadresse und Anzahl des
-  Lesezugriffs.
+  Register mit Exception 4 (nicht unterstützte mit Exception 2 zählen nicht mit), ist der
+  Abruf fehlgeschlagen (die Entitäten sind nicht verfügbar, der nächste Versuch folgt im
+  Abfrageintervall); dann warnt nur diese eine Fehlermeldung, nicht jedes Register, auch nicht
+  bei jedem Neuversuch. Ein Register, das schon vor dem Ausfall scheiterte und danach weiter
+  scheitert, wird nicht erneut gemeldet. Jede Exception-Meldung nennt Startadresse und Anzahl
+  des Lesezugriffs.
+- **Scheitert schon der erste Abruf** (keine Verbindung oder jede Anfrage mit Exception),
+  lädt der Eintrag trotzdem: die Entitäten sind „nicht verfügbar", der Abruf wird im
+  Abfrageintervall wiederholt, und die Diagnosedaten lassen sich herunterladen (das bietet
+  Home Assistant nur für geladene Einträge an). Sie enthalten den letzten Fehlertext, den
+  Zeitpunkt des letzten erfolgreichen Abrufs und je Leseblock Typ, Startadresse, Anzahl und
+  Ergebnis des letzten Versuchs: `ok`, `Exception <Code>`, `Verbindungsfehler`,
+  `registerweise` (ein Register des Blocks fehlt oder scheitert gerade), `ausgelassen` (kein
+  Register des Blocks unterstützt) oder `nicht gelesen` (Abruf vorher abgebrochen). Denselben
+  Blockbericht schreibt das Log einmal als Warnung; antwortet die Anlage später, meldet es das
+  einmal als Info.
 - **0xFFFF als „nicht unterstützt"** wertet die Integration nur bei der Leistungsaufnahme
   0x1A–0x1D aus (`ffff_unsupported` in `registers.py`), weil dort 65535 W physikalisch
   unmöglich ist: das Register wird dann wie bei Exception 2 ausgelassen. Bei allen anderen

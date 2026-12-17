@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+from typing import Any
+
 from homeassistant.const import CONF_HOST
 from homeassistant.core import CALLBACK_TYPE, HomeAssistant, callback
 from homeassistant.helpers import device_registry as dr
@@ -78,6 +80,15 @@ class TripleSolarEntity[T: (ModbusCoordinator, CloudCoordinator)](CoordinatorEnt
             name=f"{MODEL} (Cloud)" if is_cloud else MODEL,
             configuration_url="https://my.triplesolar.eu",
         )
+
+    @property
+    def coordinator_data(self) -> dict[str, Any]:
+        """Daten des letzten Abrufs; leer, solange noch keiner gelang.
+
+        Ein Modbus-Eintrag lädt auch, wenn der erste Abruf scheitert — dann
+        ist ``coordinator.data`` ``None``.
+        """
+        return self.coordinator.data or {}
 
 
 class ModbusRegisterEntity(TripleSolarEntity[ModbusCoordinator]):

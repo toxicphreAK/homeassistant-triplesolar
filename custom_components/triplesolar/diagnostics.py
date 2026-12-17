@@ -42,6 +42,12 @@ async def async_get_config_entry_diagnostics(
     if isinstance(coordinator, ModbusCoordinator):
         result["data"] = {k: _plain(v) for k, v in (coordinator.data or {}).items()}
         result["unsupported_registers"] = sorted(coordinator.unsupported)
+        result["device_failure_registers"] = sorted(coordinator.device_failures)
+        last_error = coordinator.last_exception
+        result["last_error"] = str(last_error) if last_error is not None else None
+        last_success = coordinator.last_success
+        result["last_success"] = last_success.isoformat() if last_success is not None else None
+        result["read_blocks"] = coordinator.block_report()
     else:
         result["data"] = async_redact_data(coordinator.data or {}, TO_REDACT)
         # Warum die kWh-Zähler leer bleiben, zeigt erst die Form der Zeitreihe.

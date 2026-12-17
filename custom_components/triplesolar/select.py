@@ -65,7 +65,7 @@ class TsSelect(ModbusRegisterEntity, SelectEntity):
 
     @property
     def current_option(self) -> str | None:
-        value = self.coordinator.data.get(self.entity_description.key)
+        value = self.coordinator_data.get(self.entity_description.key)
         return value.name.lower() if isinstance(value, IntEnum) else None
 
     async def async_select_option(self, option: str) -> None:

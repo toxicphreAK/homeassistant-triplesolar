@@ -123,4 +123,4 @@ class TsBinarySensor(TripleSolarEntity, BinarySensorEntity):
 
     @property
     def is_on(self) -> bool | None:
-        return self.entity_description.value_fn(self.coordinator.data)
+        return self.entity_description.value_fn(self.coordinator_data)

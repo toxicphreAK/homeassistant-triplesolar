@@ -35,7 +35,7 @@ class TsSwitch(ModbusRegisterEntity, SwitchEntity):
 
     @property
     def is_on(self) -> bool | None:
-        value = self.coordinator.data.get(self.entity_description.key)
+        value = self.coordinator_data.get(self.entity_description.key)
         return None if value is None else bool(value)
 
     async def async_turn_on(self, **kwargs: Any) -> None:

@@ -15,6 +15,7 @@ from homeassistant.core import CALLBACK_TYPE, HomeAssistant, callback
 from homeassistant.exceptions import ConfigEntryAuthFailed, HomeAssistantError
 from homeassistant.helpers.event import async_track_time_interval
 from homeassistant.helpers.update_coordinator import DataUpdateCoordinator, UpdateFailed
+from homeassistant.util import dt as dt_util
 
 from .cloud import CloudAuthError, CloudClient, CloudError
 from .const import (
@@ -56,6 +57,16 @@ ILLEGAL_DATA_ADDRESS = 2
 # erneut einzeln gelesen, bis es wieder antwortet.
 SERVER_DEVICE_FAILURE = 4
 
+# Ergebnis des letzten Lesezugriffs je Block (Diagnosedaten, Blockbericht).
+# Antwortet die Anlage mit einer Exception, steht dort „Exception <Code>".
+BLOCK_OK = "ok"
+# Ein Register des Blocks fehlt oder scheitert gerade: einzeln gelesen, die
+# Ergebnisse je Register stehen in ``unsupported`` und ``device_failures``.
+BLOCK_PER_REGISTER = "registerweise"
+BLOCK_SKIPPED = "ausgelassen"  # kein Register des Blocks wird unterstützt
+BLOCK_NOT_READ = "nicht gelesen"  # der Abruf brach vorher ab
+BLOCK_CONNECTION_ERROR = "Verbindungsfehler"
+
 # Frühestens so oft wird nach einem Verbindungsfehler per mDNS nach der
 # (per DHCP vielleicht umgezogenen) Adresse der gekoppelten Anlage gesucht.
 REDISCOVERY_INTERVAL_S = 300
@@ -67,6 +78,13 @@ POWER_BUDGET_KEY = "control_power_budget"
 OPERATING_MODE_KEY = "control_operating_mode"
 # Gelesen, wenn ohne Budget nur die Modbus-Steuerung Verkehr braucht.
 KEEP_ALIVE_READ_KEY = "heat_pump_state"
+
+
+def block_failure(exc: ModbusError) -> str:
+    """Ergebnis eines gescheiterten Lesezugriffs für den Blockbericht."""
+    if isinstance(exc, ModbusExceptionResponse):
+        return f"Exception {exc.code}"
+    return BLOCK_CONNECTION_ERROR
 
 
 def credentials_from_entry(data: dict[str, Any]) -> TlsCredentials:
@@ -122,6 +140,13 @@ class ModbusCoordinator(DataUpdateCoordinator[dict[str, Any]]):
         # Antwort; ihr Block wird registerweise gelesen, bis alle antworten.
         self.device_failures: dict[str, ModbusExceptionResponse] = {}
         self._blocks: list[ReadBlock] = plan_reads(list(self.registers.values()))
+        # Diagnose: Ergebnis je Block im letzten Abruf, letzter gelungener Abruf.
+        self.block_results: dict[ReadBlock, str] = {}
+        self.last_success: datetime | None = None
+        # Den Blockbericht gibt es nur, wenn schon der erste Abruf scheitert —
+        # einmal, nicht in jedem Neuversuch; die Entwarnung danach ebenso.
+        self._first_fetch = True
+        self._failure_reported = False
         self._last_rediscovery = 0.0
         # Keep-Alive: zuletzt geschriebenes Budget (Rohwert, ``None`` = keine
         # Grenze) und ob eine Betriebsart ≠ aus per Modbus vorgegeben ist.
@@ -136,6 +161,23 @@ class ModbusCoordinator(DataUpdateCoordinator[dict[str, Any]]):
         self._write_lock = asyncio.Lock()
 
     async def _async_update_data(self) -> dict[str, Any]:
+        self.block_results = {}
+        try:
+            data = await self._async_read_registers()
+        except UpdateFailed as exc:
+            if self._first_fetch:
+                self._log_block_report(exc)
+                self._failure_reported = True
+            raise
+        finally:
+            self._first_fetch = False
+        if self._failure_reported:
+            _LOGGER.info("Die Wärmepumpe antwortet wieder, die Entitäten sind verfügbar")
+            self._failure_reported = False
+        self.last_success = dt_util.utcnow()
+        return data
+
+    async def _async_read_registers(self) -> dict[str, Any]:
         failing_before = set(self.device_failures)
         data: dict[str, Any] = {}
         try:
@@ -145,13 +187,16 @@ class ModbusCoordinator(DataUpdateCoordinator[dict[str, Any]]):
             self._warn_new_device_failures(failing_before)
             await self._async_rediscover()
             raise UpdateFailed(str(exc)) from exc
-        if data and data.keys() <= self.device_failures.keys():
+        # Exception 2 zählt nicht als Antwort: ein nicht unterstütztes Register
+        # liefert auch bei funktionierender Anlage keinen Wert.
+        answered = data.keys() - self.unsupported
+        if answered and answered <= self.device_failures.keys():
             # Kein einziges Register lesbar: ein Ausfall, kein Teilausfall.
-            # Die Meldung von UpdateFailed genügt. Warnungen je Register kämen
-            # sonst bei jedem Neuversuch der Einrichtung wieder (jedes Mal ein
-            # neuer Coordinator). Gemerkt bleiben nur Register, die schon vor
-            # dem Ausfall scheiterten und gewarnt sind; erst während des
-            # Ausfalls gescheiterte warnen, falls sie danach weiter scheitern.
+            # Die Meldung von UpdateFailed (und der Blockbericht) genügt;
+            # Warnungen je Register wären hier nur Rauschen. Gemerkt bleiben
+            # nur Register, die schon vor dem Ausfall scheiterten und gewarnt
+            # sind; erst während des Ausfalls gescheiterte warnen, falls sie
+            # danach weiter scheitern.
             exc = next(iter(self.device_failures.values()))
             self.device_failures = {
                 key: failure for key, failure in self.device_failures.items() if key in failing_before
@@ -203,20 +248,32 @@ class ModbusCoordinator(DataUpdateCoordinator[dict[str, Any]]):
         )
 
     async def _read_block(self, block: ReadBlock) -> dict[str, Any]:
+        """Block lesen und das Ergebnis in ``block_results`` festhalten."""
+        try:
+            return await self._read_block_values(block)
+        except ModbusError as exc:
+            self.block_results[block] = block_failure(exc)
+            raise
+
+    async def _read_block_values(self, block: ReadBlock) -> dict[str, Any]:
         keys = [k for k in block.keys if k not in self.unsupported]
         if not keys:
+            self.block_results[block] = BLOCK_SKIPPED
             return {}
         if len(keys) != len(block.keys) or not self.device_failures.keys().isdisjoint(keys):
             # Ein Register des Blocks ist bekannt unbekannt oder scheitert
             # gerade → einzeln lesen, der Blockzugriff schlüge sicher fehl.
+            self.block_results[block] = BLOCK_PER_REGISTER
             return await self._read_each(keys)
         try:
             raw = await self._read(block.type, block.address, block.count)
         except ModbusExceptionResponse as exc:
             if exc.code not in (ILLEGAL_DATA_ADDRESS, SERVER_DEVICE_FAILURE):
                 raise
+            self.block_results[block] = block_failure(exc)
             _LOGGER.debug("%s, Block wird registerweise nachgelesen", exc)
             return await self._read_each(keys)
+        self.block_results[block] = BLOCK_OK
         return {
             key: self._decode(self.registers[key], value) for key, value in zip(block.keys, raw, strict=True)
         }
@@ -265,6 +322,31 @@ class ModbusCoordinator(DataUpdateCoordinator[dict[str, Any]]):
                 reg.key,
                 reg.address,
             )
+
+    def block_report(self) -> list[dict[str, Any]]:
+        """Je Leseblock Typ, Startadresse, Anzahl und Ergebnis im letzten Abruf."""
+        return [
+            {
+                "type": block.type.value,
+                "address": f"0x{block.address:04X}",
+                "count": block.count,
+                "result": self.block_results.get(block, BLOCK_NOT_READ),
+            }
+            for block in self._blocks
+        ]
+
+    def _log_block_report(self, exc: UpdateFailed) -> None:
+        """Ohne Debug-Logging sichtbar: welcher Bereich wie scheiterte."""
+        lines = [
+            f"  {block['type']} {block['address']} (Anzahl {block['count']}): {block['result']}"
+            for block in self.block_report()
+        ]
+        _LOGGER.warning(
+            "Erster Abruf der Wärmepumpe fehlgeschlagen: %s. Die Entitäten bleiben nicht verfügbar, "
+            "der Abruf wird im Abfrageintervall wiederholt. Ergebnis je Leseblock:\n%s",
+            exc,
+            "\n".join(lines),
+        )
 
     def _clear_device_failure(self, reg: Register) -> None:
         if self.device_failures.pop(reg.key, None) is not None:

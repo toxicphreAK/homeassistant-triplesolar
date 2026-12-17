@@ -229,7 +229,7 @@ class ModbusRegisterSensor(ModbusRegisterEntity, SensorEntity):
 
     @property
     def native_value(self) -> Any:
-        return register_value(self.coordinator.data.get(self.entity_description.key))
+        return register_value(self.coordinator_data.get(self.entity_description.key))
 
 
 class MessagesSensor(TripleSolarEntity[ModbusCoordinator], SensorEntity):
@@ -247,11 +247,11 @@ class MessagesSensor(TripleSolarEntity[ModbusCoordinator], SensorEntity):
 
     @property
     def native_value(self) -> int:
-        return len(active_messages(self.coordinator.data))
+        return len(active_messages(self.coordinator_data))
 
     @property
     def extra_state_attributes(self) -> dict[str, Any]:
-        return {"codes": active_messages(self.coordinator.data)}
+        return {"codes": active_messages(self.coordinator_data)}
 
 
 class CopSensor(TripleSolarEntity[ModbusCoordinator], SensorEntity):
@@ -265,7 +265,7 @@ class CopSensor(TripleSolarEntity[ModbusCoordinator], SensorEntity):
 
     @property
     def native_value(self) -> float | None:
-        data = self.coordinator.data
+        data = self.coordinator_data
         return cop(data.get(f"m{self._module}_electric_power"), data.get(f"m{self._module}_sink_power"))
 
 
@@ -333,7 +333,7 @@ class IntegratedEnergySensor(TripleSolarEntity[ModbusCoordinator], RestoreSensor
     @callback
     def _handle_coordinator_update(self) -> None:
         if self.coordinator.last_update_success:
-            power = self.coordinator.data.get(self._source_key)
+            power = self.coordinator_data.get(self._source_key)
             delta, self._last = integrate_step(
                 self._last, dt_util.utcnow().timestamp(), power, self._sign, self._max_gap_s()
             )
@@ -651,10 +651,10 @@ class CloudSensor(TripleSolarEntity[CloudCoordinator], SensorEntity):
 
     @property
     def native_value(self) -> Any:
-        return self.entity_description.value_fn(self.coordinator.data)
+        return self.entity_description.value_fn(self.coordinator_data)
 
     @property
     def extra_state_attributes(self) -> dict[str, Any] | None:
         if self.entity_description.key != "alerts":
             return None
-        return {"alerts": _path("alerts")(self.coordinator.data) or []}
+        return {"alerts": _path("alerts")(self.coordinator_data) or []}

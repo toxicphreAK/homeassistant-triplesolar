@@ -392,6 +392,7 @@ class CloudCoordinator(DataUpdateCoordinator[dict[str, Any]]):
         self.client = client
         self.options_snapshot = dict(entry.options)
         self.heat_pump_id: str = entry.data[CONF_HEAT_PUMP_ID]
+        self._energy_missing = False
 
     async def _async_update_data(self) -> dict[str, Any]:
         try:
@@ -401,7 +402,27 @@ class CloudCoordinator(DataUpdateCoordinator[dict[str, Any]]):
             raise ConfigEntryAuthFailed(str(exc)) from exc
         except CloudError as exc:
             raise UpdateFailed(str(exc)) from exc
+        self._log_energy_change(energy)
         return {"status": status, "energy": energy}
+
+    def _log_energy_change(self, energy: dict[str, float]) -> None:
+        """Fehlende kWh-Zähler einmal melden, nicht in jedem Abruf.
+
+        Die Zusammenfassung enthält die Wärmepumpen-ID nicht und darf
+        deshalb ins Log.
+        """
+        series = self.client.last_energy_series
+        if series is None:
+            return
+        missing = not energy
+        if missing and not self._energy_missing:
+            _LOGGER.warning(
+                "Cloud liefert keine Energiezähler, die kWh-Sensoren bleiben ohne Wert. Zeitreihe: %s",
+                series,
+            )
+        elif not missing and self._energy_missing:
+            _LOGGER.info("Cloud liefert wieder Energiezähler. Zeitreihe: %s", series)
+        self._energy_missing = missing
 
     @property
     def software_version(self) -> str | None:

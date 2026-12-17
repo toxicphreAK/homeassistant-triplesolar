@@ -44,4 +44,6 @@ async def async_get_config_entry_diagnostics(
         result["unsupported_registers"] = sorted(coordinator.unsupported)
     else:
         result["data"] = async_redact_data(coordinator.data or {}, TO_REDACT)
+        # Warum die kWh-Zähler leer bleiben, zeigt erst die Form der Zeitreihe.
+        result["energy_series"] = coordinator.client.last_energy_series
     return result

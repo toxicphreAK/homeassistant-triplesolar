@@ -4,15 +4,19 @@ from __future__ import annotations
 
 import base64
 import json
+import logging
 import time
 from datetime import UTC, datetime
 
 import aiohttp
 import pytest
 from aiohttp import web
+from homeassistant.core import HomeAssistant
+from pytest_homeassistant_custom_component.common import MockConfigEntry
 
 from custom_components.triplesolar.cloud import (
     BASE_URL,
+    ENERGY_FIELDS,
     CloudAuthError,
     CloudClient,
     CloudError,
@@ -21,6 +25,9 @@ from custom_components.triplesolar.cloud import (
     jwt_expiry,
     latest_energy_totals,
 )
+from custom_components.triplesolar.const import CONF_CONNECTION, CONF_HEAT_PUMP_ID, CONNECTION_CLOUD, DOMAIN
+from custom_components.triplesolar.coordinator import CloudCoordinator
+from custom_components.triplesolar.diagnostics import async_get_config_entry_diagnostics
 
 pytestmark = pytest.mark.usefixtures("socket_enabled")
 
@@ -39,6 +46,24 @@ class FakeCloud:
         self.queries: list[dict] = []
         self.password = "geheim"
         self.origin = ""  # wie der echte Server: nur die eigene Herkunft
+        self.heat_pump_id = "HP1"
+        self.series: list[dict] = [
+            {
+                "timestamp": "2026-10-09T09:00:00Z",
+                "statistics": {
+                    "spaceHeatingTotalElectricEnergyConsumedkWh": 100.0,
+                    "dhwTotalElectricEnergyConsumedkWh": 50.0,
+                },
+            },
+            {
+                "timestamp": "2026-10-09T10:00:00Z",
+                "statistics": {
+                    "spaceHeatingTotalElectricEnergyConsumedkWh": 101.5,
+                    "dhwTotalElectricEnergyConsumedkWh": None,
+                },
+            },
+            {"timestamp": "2026-10-09T11:00:00Z", "__typename": "Other"},
+        ]
 
     @web.middleware
     async def check_origin(self, request: web.Request, handler):
@@ -77,36 +102,14 @@ class FakeCloud:
                 {"data": {"heatPumps": [{"id": "HP1", "name": "Dach", "isOnline": True}]}}
             )
         if "HeatPumpStatus" in q:
-            if body["variables"]["id"] != "HP1":
+            hp_id = body["variables"]["id"]
+            if hp_id != self.heat_pump_id:
                 return web.json_response({"data": {"heatPump": None}, "errors": [{"message": "not found"}]})
-            return web.json_response({"data": {"heatPump": {"id": "HP1", "softwareVersion": "2026.09.08.1"}}})
+            return web.json_response({"data": {"heatPump": {"id": hp_id, "softwareVersion": "2026.09.08.1"}}})
         if "timeSeries" in q:
-            return web.json_response(
-                {
-                    "data": {
-                        "timeSeries": {
-                            "id": "HP1",
-                            "data": [
-                                {
-                                    "timestamp": "2026-10-09T09:00:00Z",
-                                    "statistics": {
-                                        "spaceHeatingTotalElectricEnergyConsumedkWh": 100.0,
-                                        "dhwTotalElectricEnergyConsumedkWh": 50.0,
-                                    },
-                                },
-                                {
-                                    "timestamp": "2026-10-09T10:00:00Z",
-                                    "statistics": {
-                                        "spaceHeatingTotalElectricEnergyConsumedkWh": 101.5,
-                                        "dhwTotalElectricEnergyConsumedkWh": None,
-                                    },
-                                },
-                                {"timestamp": "2026-10-09T11:00:00Z", "__typename": "Other"},
-                            ],
-                        }
-                    }
-                }
-            )
+            # Wie der echte Server: die Zeitreihe trägt die Wärmepumpen-ID.
+            series = {"id": body["variables"]["id"], "data": self.series}
+            return web.json_response({"data": {"timeSeries": series}})
         return web.json_response({"errors": [{"message": "unknown query"}]})
 
 
@@ -131,6 +134,11 @@ async def cloud():
 
 def client_for(fake: FakeCloud, password: str = "geheim") -> CloudClient:
     return CloudClient(fake.session, "a@b.de", password, base_url=fake.url)
+
+
+SECRET_ID = "HP-SECRET-4711"
+NOW = datetime(2026, 10, 9, 11, 20, tzinfo=UTC)
+NO_VALUES = dict.fromkeys(ENERGY_FIELDS, 0)
 
 
 async def test_login_and_list(cloud: FakeCloud) -> None:
@@ -201,6 +209,93 @@ async def test_energy_totals(cloud: FakeCloud) -> None:
     assert variables["interval"] == "01:00"
     assert variables["until"] == "2026-10-09T12:00:00.000Z"
     assert variables["from"] == "2026-10-07T12:00:00.000Z"
+
+
+async def energy_series(cloud: FakeCloud) -> dict:
+    client = client_for(cloud)
+    await client.energy_totals(SECRET_ID, now=NOW)
+    series = client.last_energy_series
+    assert SECRET_ID not in repr(series)  # auch nicht über timeSeries.id
+    return series
+
+
+async def test_energy_series_empty(cloud: FakeCloud) -> None:
+    cloud.series = []
+    assert await energy_series(cloud) == {
+        "from": "2026-10-07T12:00:00.000Z",
+        "until": "2026-10-09T12:00:00.000Z",
+        "entries": 0,
+        "with_statistics": 0,
+        "non_null": NO_VALUES,
+        "oldest": None,
+        "newest": None,
+    }
+
+
+async def test_energy_series_without_statistics(cloud: FakeCloud) -> None:
+    # Einträge eines anderen Typs als PikaTimeSeriesEntry tragen keine statistics.
+    cloud.series = [
+        {"timestamp": "2026-10-09T11:00:00Z", "__typename": "Other"},
+        {"timestamp": "2026-10-08T13:00:00Z", "__typename": "Other"},
+    ]
+    series = await energy_series(cloud)
+    assert series["entries"] == 2
+    assert series["with_statistics"] == 0
+    assert series["non_null"] == NO_VALUES
+    assert (series["oldest"], series["newest"]) == ("2026-10-08T13:00:00Z", "2026-10-09T11:00:00Z")
+
+
+async def test_energy_series_with_values(cloud: FakeCloud) -> None:
+    series = await energy_series(cloud)
+    assert series["entries"] == 3
+    assert series["with_statistics"] == 2
+    assert series["non_null"] == {
+        **NO_VALUES,
+        "spaceHeatingTotalElectricEnergyConsumedkWh": 2,
+        "dhwTotalElectricEnergyConsumedkWh": 1,  # null zählt nicht
+    }
+    assert (series["oldest"], series["newest"]) == ("2026-10-09T09:00:00Z", "2026-10-09T11:00:00Z")
+
+
+EMPTY_WARNING = "Cloud liefert keine Energiezähler"
+BACK_INFO = "Cloud liefert wieder Energiezähler"
+
+
+async def test_missing_energy_logged_once_and_shown_in_diagnostics(
+    hass: HomeAssistant, cloud: FakeCloud, caplog: pytest.LogCaptureFixture
+) -> None:
+    caplog.set_level(logging.INFO, logger="custom_components.triplesolar")
+    cloud.heat_pump_id = SECRET_ID
+    values = cloud.series
+    cloud.series = [{"timestamp": "2026-10-09T11:00:00Z", "__typename": "Other"}]
+    entry = MockConfigEntry(
+        domain=DOMAIN,
+        title="Dach (Cloud)",
+        data={CONF_CONNECTION: CONNECTION_CLOUD, CONF_HEAT_PUMP_ID: SECRET_ID},
+    )
+    entry.add_to_hass(hass)
+    coordinator = CloudCoordinator(hass, entry, client_for(cloud))
+    entry.runtime_data = coordinator
+
+    await coordinator.async_refresh()
+    await coordinator.async_refresh()
+    assert coordinator.last_update_success
+    assert caplog.text.count(EMPTY_WARNING) == 1
+    assert "'with_statistics': 0" in caplog.text
+    diag = await async_get_config_entry_diagnostics(hass, entry)
+    assert diag["energy_series"]["entries"] == 1
+    assert diag["energy_series"]["with_statistics"] == 0
+    assert SECRET_ID not in repr(diag)
+
+    cloud.series = values
+    await coordinator.async_refresh()
+    await coordinator.async_refresh()
+    assert caplog.text.count(BACK_INFO) == 1
+    assert caplog.text.count(EMPTY_WARNING) == 1
+    assert coordinator.data["energy"]
+    diag = await async_get_config_entry_diagnostics(hass, entry)
+    assert diag["energy_series"]["with_statistics"] == 2
+    assert SECRET_ID not in caplog.text
 
 
 def test_jwt_expiry() -> None:

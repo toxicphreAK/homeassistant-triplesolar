@@ -104,6 +104,11 @@ query Performance($id: String!, $from: Time!, $until: Time, $interval: Duration)
 - Die `…TotalkWh`-Felder sind **Zählerstände**: das Frontend bildet
   `max(0, aktueller − voriger)` je Intervall. Die Integration nimmt daher je Feld den
   jüngsten Wert ≠ null der letzten 48 h und meldet ihn als `total_increasing`.
+- Die Diagnosedaten eines Cloud-Eintrags zeigen unter `energy_series` die Form der
+  zuletzt abgerufenen Zeitreihe (Fenster `from`/`until`, Anzahl der Einträge, davon mit
+  `statistics`, Nicht-`null`-Werte je Feld, ältester/jüngster `timestamp`), ohne
+  `timeSeries.id`. Liefert ein Abruf kein einziges Energiefeld, steht dieselbe
+  Zusammenfassung einmal als Warnung im Log.
 - Triple Solar (Release Notes 2026.04.13): die Berechnung „ersetzt keine geeichte
   Wärmemengenmessung und darf nicht für Abrechnungszwecke genutzt werden".
 
@@ -131,3 +136,4 @@ festes `sgReady: true`. Steuerungstypen: `OPENTHERM`, `ON_OFF_FIXED_SINK_SUPPLY_
 | 1 | Einheiten von `sinkPumpFlow`/`sourcePumpFlow` und `pressures` | Sensoren ohne Einheit, bis gegen die App abgeglichen (`tools/probe_cloud.py`) |
 | 2 | Liefert `heatPumps` auch geteilte Anlagen (Rolle „Nutzer" statt „Eigentümer")? | ungeprüft |
 | 3 | Rate-Limits | unbekannt; Standard-Abfrageintervall 300 s, Minimum 120 s |
+| 4 | Warum bleiben die kWh-Zähler einer heizenden Anlage leer (`energy` = `{}`)? | ungeklärt; `energy_series` in den Diagnosedaten abwarten, dann die Abfrage korrigieren |

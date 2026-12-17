@@ -156,6 +156,27 @@ def latest_energy_totals(entries: list[dict[str, Any]]) -> dict[str, float]:
     return totals
 
 
+def summarize_energy_series(entries: list[dict[str, Any]], *, start: str, until: str) -> dict[str, Any]:
+    """Form einer ``timeSeries.data``-Antwort — für Diagnose und Log.
+
+    Zeigt, warum die kWh-Zähler leer bleiben können: keine Einträge,
+    Einträge ohne ``statistics`` (etwa weil sie nicht vom Typ
+    ``PikaTimeSeriesEntry`` sind) oder nur ``null``-Felder. Bewusst ohne
+    ``timeSeries.id`` — das ist die Wärmepumpen-ID.
+    """
+    statistics = [e["statistics"] for e in entries if isinstance(e.get("statistics"), dict)]
+    timestamps = sorted(str(e["timestamp"]) for e in entries if e.get("timestamp"))
+    return {
+        "from": start,
+        "until": until,
+        "entries": len(entries),
+        "with_statistics": len(statistics),
+        "non_null": {field: sum(s.get(field) is not None for s in statistics) for field in ENERGY_FIELDS},
+        "oldest": timestamps[0] if timestamps else None,
+        "newest": timestamps[-1] if timestamps else None,
+    }
+
+
 class CloudClient:
     def __init__(
         self,
@@ -174,6 +195,8 @@ class CloudClient:
         self._timeout = aiohttp.ClientTimeout(total=timeout)
         self._access: str | None = None
         self._refresh: str | None = None
+        # Form der zuletzt abgerufenen Energie-Zeitreihe (``summarize_energy_series``).
+        self.last_energy_series: dict[str, Any] | None = None
 
     async def login(self) -> None:
         data = await self._post_json(
@@ -273,22 +296,20 @@ class CloudClient:
 
         Abgefragt werden die letzten 48 h im Stundenraster — wie das
         Frontend für kurze Zeiträume (``01:00``); so liegt auch nach einem
-        längeren Cloud-Ausfall der Anlage noch ein Wert im Fenster.
+        längeren Cloud-Ausfall der Anlage noch ein Wert im Fenster. Die Form
+        der Antwort steht danach in ``last_energy_series``.
         """
         now = now or datetime.now(UTC)
         until = now.replace(minute=0, second=0, microsecond=0) + timedelta(hours=1)
-        start = until - timedelta(hours=48)
+        start = _iso(until - timedelta(hours=48))
+        end = _iso(until)
         data = await self.graphql(
             QUERY_PERFORMANCE,
-            {
-                "id": heat_pump_id,
-                "from": _iso(start),
-                "until": _iso(until),
-                "interval": "01:00",
-            },
+            {"id": heat_pump_id, "from": start, "until": end, "interval": "01:00"},
         )
-        series = data.get("timeSeries") or {}
-        return latest_energy_totals(series.get("data") or [])
+        entries = (data.get("timeSeries") or {}).get("data") or []
+        self.last_energy_series = summarize_energy_series(entries, start=start, until=end)
+        return latest_energy_totals(entries)
 
 
 def _iso(value: datetime) -> str:

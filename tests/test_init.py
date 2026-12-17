@@ -47,8 +47,9 @@ from custom_components.triplesolar.const import (
     DOMAIN,
 )
 from custom_components.triplesolar.diagnostics import async_get_config_entry_diagnostics
-from custom_components.triplesolar.modbus import ModbusClient
+from custom_components.triplesolar.modbus import ModbusClient, ModbusExceptionResponse
 from custom_components.triplesolar.pairing import DiscoveryTimeout
+from custom_components.triplesolar.registers import RegisterType
 from custom_components.triplesolar.release_notes import Release, ReleaseNotesError
 
 from .fakes import HOSTNAME, FakeModbusServer, FakePki, sample_registers
@@ -537,6 +538,58 @@ async def test_modbus_diagnostics_report_each_read_block(
     diag = await async_get_config_entry_diagnostics(hass, entry)
     assert results(diag)["0x001A"] == "ausgelassen"
     assert results(diag)["0x0120"] == "registerweise"
+
+
+async def test_rejected_block_is_read_per_register(
+    hass: HomeAssistant, server: FakeModbusServer, caplog: pytest.LogCaptureFixture
+) -> None:
+    """Lehnt die Anlage nur den Blockzugriff mit Exception 4 ab, ist kein Register gestört (#3)."""
+    server.block_failures[0x0] = 2  # Block 0x0–0x14; Einzelzugriffe antworten
+    entry = await setup_modbus(hass, server)
+    coordinator = entry.runtime_data
+    assert entry.state is ConfigEntryState.LOADED
+    assert coordinator.last_update_success
+
+    block_keys = [
+        reg.key
+        for reg in coordinator.registers.values()
+        if reg.type is RegisterType.INPUT and 0x0 <= reg.address <= 0x14
+    ]
+    assert len(block_keys) == 21
+    assert {key: coordinator.data[key] for key in block_keys if coordinator.data[key] is None} == {}
+    assert (1, 4, 0x14) in server.requests  # einzeln nachgelesen
+    assert coordinator.device_failures == {}
+    assert coordinator.unsupported == set()
+    assert "Gerätefehler (Modbus-Exception 4)" not in caplog.text
+    block = next(b for b in coordinator.block_report() if b["type"] == "input" and b["address"] == "0x0000")
+    assert block == {"type": "input", "address": "0x0000", "count": 21, "result": "Exception 4"}
+
+
+@pytest.mark.parametrize("any_server", [True], ids=["tls"], indirect=True)
+@pytest.mark.parametrize(("code", "searches"), [(3, False), (6, False), (None, True)])
+async def test_rediscovery_only_after_connection_errors(
+    hass: HomeAssistant, any_server: FakeModbusServer, code: int | None, searches: bool
+) -> None:
+    """Eine Modbus-Exception ist eine Antwort: keine mDNS-Suche, die den Abruf nur verzögerte.
+
+    ``code`` ``None`` steht für einen Verbindungsfehler; nur er löst die Suche aus.
+    """
+    entry = await setup_modbus_any(hass, any_server)
+    coordinator = entry.runtime_data
+    assert coordinator.last_update_success
+
+    discover = AsyncMock(side_effect=DiscoveryTimeout("nichts"))
+    with patch("custom_components.triplesolar.coordinator.discover_service", discover):
+        if code is None:
+            await any_server.stop()
+            await coordinator.async_refresh()
+        else:
+            answer = AsyncMock(side_effect=ModbusExceptionResponse(0x04, code, address=0x0, count=21))
+            with patch.object(coordinator.client, "read_input_registers", answer):
+                await coordinator.async_refresh()
+
+    assert not coordinator.last_update_success
+    assert discover.called is searches
 
 
 async def test_cloud_setup_still_retries(hass: HomeAssistant) -> None:

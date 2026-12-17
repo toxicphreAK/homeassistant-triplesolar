@@ -105,7 +105,10 @@ class FakeModbusServer:
     Adressen, die nicht in ``input``/``holding`` stehen, beantwortet er mit
     Exception 2 — wie ein echter Server für undokumentierte Register.
     Lesezugriffe, die eine Adresse aus ``device_failures`` berühren,
-    beantwortet er mit Exception 4 (Gerätefehler).
+    beantwortet er mit Exception 4 (Gerätefehler). Ebenso Blockzugriffe ab
+    einer Startadresse aus ``block_failures``, sobald sie mindestens so viele
+    Register wie dort hinterlegt umfassen — kürzere Zugriffe, etwa Einzelzugriffe
+    auf dieselben Adressen, beantwortet er normal.
     """
 
     def __init__(
@@ -118,6 +121,8 @@ class FakeModbusServer:
         self.holding = dict(holding_regs or {})
         # Zwischen zwei Abrufen änderbar: Adressen, die gerade scheitern.
         self.device_failures: set[int] = set()
+        # Startadresse → Mindestanzahl, ab der ein Blockzugriff Exception 4 erhält.
+        self.block_failures: dict[int, int] = {}
         self.ssl = ssl_context
         self.requests: list[tuple[int, int, int]] = []  # (unit, function, address)
         self.writes: list[tuple[int, int]] = []
@@ -168,7 +173,9 @@ class FakeModbusServer:
         if function in (3, 4):
             table = self.input if function == 4 else self.holding
             addrs = range(address, address + value)
-            if any(a in self.device_failures for a in addrs):
+            rejected_from = self.block_failures.get(address)
+            block_rejected = rejected_from is not None and value >= rejected_from
+            if block_rejected or any(a in self.device_failures for a in addrs):
                 body = bytes([function | 0x80, 4])
             elif any(a not in table for a in addrs):
                 body = bytes([function | 0x80, 2])

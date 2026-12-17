@@ -185,7 +185,10 @@ class ModbusCoordinator(DataUpdateCoordinator[dict[str, Any]]):
                 data.update(await self._read_block(block))
         except ModbusError as exc:
             self._warn_new_device_failures(failing_before)
-            await self._async_rediscover()
+            if not isinstance(exc, ModbusExceptionResponse):
+                # Eine Modbus-Exception ist eine Antwort: die Verbindung steht,
+                # die Anlage ist nicht umgezogen — die Suche verzögerte nur.
+                await self._async_rediscover()
             raise UpdateFailed(str(exc)) from exc
         # Exception 2 zählt nicht als Antwort: ein nicht unterstütztes Register
         # liefert auch bei funktionierender Anlage keinen Wert.

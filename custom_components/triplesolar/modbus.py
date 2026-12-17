@@ -46,13 +46,26 @@ class ModbusError(Exception):
 
 
 class ModbusExceptionResponse(ModbusError):
-    """Der Server hat mit einer Modbus-Exception geantwortet."""
+    """Der Server hat mit einer Modbus-Exception geantwortet.
 
-    def __init__(self, function: int, code: int) -> None:
+    Bei Lesezugriffen nennt die Meldung Startadresse und Anzahl, damit ein
+    Log verrät, welcher Bereich betroffen ist.
+    """
+
+    def __init__(
+        self, function: int, code: int, *, address: int | None = None, count: int | None = None
+    ) -> None:
         self.function = function
         self.code = code
+        self.address = address
+        self.count = count
         text = EXCEPTION_TEXT.get(code, "unbekannt")
-        super().__init__(f"Modbus-Exception {code} ({text}) auf Funktion 0x{function:02X}")
+        message = f"Modbus-Exception {code} ({text}) auf Funktion 0x{function:02X}"
+        if address is not None:
+            message += f" @0x{address:04X}"
+        if count is not None:
+            message += f" (Anzahl {count})"
+        super().__init__(message)
 
 
 class PeerVerificationError(ModbusError):
@@ -201,7 +214,10 @@ class ModbusClient:
     async def _read(self, function: int, address: int, count: int) -> list[int]:
         if not 1 <= count <= MAX_READ_COUNT:
             raise ValueError(f"Anzahl {count} außerhalb 1…{MAX_READ_COUNT}")
-        response = await self._request(function, struct.pack(">HH", address, count))
+        try:
+            response = await self._request(function, struct.pack(">HH", address, count))
+        except ModbusExceptionResponse as exc:
+            raise ModbusExceptionResponse(function, exc.code, address=address, count=count) from None
         if not response or response[0] != 2 * count or len(response) != 1 + 2 * count:
             raise ModbusError(f"Antwort mit falscher Länge auf 0x{function:02X} @0x{address:04X}")
         return list(struct.unpack(f">{count}H", response[1:]))

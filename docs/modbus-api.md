@@ -154,6 +154,18 @@ ob ein Register fehlt.
   Blocks implementiert): jedes Register des Blocks wird einzeln nachgelesen. Antwortet ein
   einzelnes Register mit Exception 2, wird es ausgelassen und die Entität ist „nicht
   verfügbar"; der Block wird danach registerweise gelesen.
+- **Exception 4 („Server Device Failure") auf einen Block**: ebenfalls registerweise
+  nachlesen. Ein einzelnes Register mit Exception 4 ist in diesem Abruf „nicht verfügbar", wird
+  aber **nicht** dauerhaft ausgelassen, weil undokumentiert ist, ob die Anlage damit ein
+  fehlendes Register oder einen vorübergehenden Gerätefehler meint: es wird in jedem Abruf
+  erneut einzeln gelesen. Solange ein Register des Blocks scheitert, wird der Block direkt
+  registerweise gelesen; antworten wieder alle, wieder als Block. Beim Übergang in den Fehler
+  warnt das Log einmal mit Registerschlüssel und Adresse. Scheitern in einem Abruf **alle**
+  Register mit Exception 4, ist der Abruf fehlgeschlagen (beim Einrichten: erneuter Versuch
+  später); dann warnt nur diese eine Fehlermeldung, nicht jedes Register, auch nicht bei jedem
+  Neuversuch. Ein Register, das schon vor dem Ausfall scheiterte und danach weiter scheitert,
+  wird nicht erneut gemeldet. Jede Exception-Meldung nennt Startadresse und Anzahl des
+  Lesezugriffs.
 - **0xFFFF als „nicht unterstützt"** wertet die Integration nur bei der Leistungsaufnahme
   0x1A–0x1D aus (`ffff_unsupported` in `registers.py`), weil dort 65535 W physikalisch
   unmöglich ist: das Register wird dann wie bei Exception 2 ausgelassen. Bei allen anderen

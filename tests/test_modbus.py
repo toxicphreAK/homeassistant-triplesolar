@@ -54,6 +54,19 @@ async def test_exception_response_keeps_connection(server: FakeModbusServer) -> 
         await client.close()
 
 
+async def test_exception_response_names_address_and_count(server: FakeModbusServer) -> None:
+    """Die Meldung verrät, welcher Lesezugriff scheiterte."""
+    server.device_failures.add(1)
+    client = ModbusClient("127.0.0.1", server.port)
+    try:
+        with pytest.raises(ModbusExceptionResponse) as exc:
+            await client.read_input_registers(0, 3)
+    finally:
+        await client.close()
+    assert (exc.value.code, exc.value.address, exc.value.count) == (4, 0, 3)
+    assert str(exc.value) == "Modbus-Exception 4 (Server Device Failure) auf Funktion 0x04 @0x0000 (Anzahl 3)"
+
+
 async def test_connection_refused() -> None:
     srv = await FakeModbusServer().start()
     port = srv.port

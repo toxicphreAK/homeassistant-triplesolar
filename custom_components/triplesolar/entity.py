@@ -84,8 +84,9 @@ class ModbusRegisterEntity(TripleSolarEntity[ModbusCoordinator]):
     """Entität, deren Wert genau ein Modbus-Register ist.
 
     Der ``key`` der Description ist der Registerkey. Kennt die Firmware das
-    Register nicht (``coordinator.unsupported``), ist die Entität nicht
-    verfügbar statt dauerhaft ``unknown``.
+    Register nicht (``coordinator.unsupported``) oder meldet sie dafür
+    gerade einen Gerätefehler (``coordinator.device_failures``), ist die
+    Entität nicht verfügbar statt ``unknown``.
     """
 
     def __init__(self, coordinator: ModbusCoordinator, description: EntityDescription) -> None:
@@ -94,4 +95,9 @@ class ModbusRegisterEntity(TripleSolarEntity[ModbusCoordinator]):
 
     @property
     def available(self) -> bool:
-        return super().available and self.entity_description.key not in self.coordinator.unsupported
+        key = self.entity_description.key
+        return (
+            super().available
+            and key not in self.coordinator.unsupported
+            and key not in self.coordinator.device_failures
+        )

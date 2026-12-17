@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import re
 from datetime import timedelta
 from functools import partial
 from unittest.mock import AsyncMock, patch
@@ -21,6 +22,7 @@ from homeassistant.core import HomeAssistant
 from homeassistant.exceptions import HomeAssistantError
 from homeassistant.helpers import device_registry as dr
 from homeassistant.helpers import entity_registry as er
+from homeassistant.helpers.update_coordinator import UpdateFailed
 from homeassistant.util import dt as dt_util
 from pytest_homeassistant_custom_component.common import MockConfigEntry, async_fire_time_changed
 
@@ -74,7 +76,9 @@ async def server():
     await srv.stop()
 
 
-async def setup_modbus(hass: HomeAssistant, server: FakeModbusServer, **extra) -> MockConfigEntry:
+async def setup_modbus(
+    hass: HomeAssistant, server: FakeModbusServer, *, loads: bool = True, **extra
+) -> MockConfigEntry:
     entry = MockConfigEntry(
         domain=DOMAIN,
         unique_id=f"127.0.0.1:{server.port}",
@@ -88,7 +92,7 @@ async def setup_modbus(hass: HomeAssistant, server: FakeModbusServer, **extra) -
         },
     )
     entry.add_to_hass(hass)
-    assert await hass.config_entries.async_setup(entry.entry_id)
+    assert await hass.config_entries.async_setup(entry.entry_id) is loads
     await hass.async_block_till_done()
     return entry
 
@@ -226,6 +230,121 @@ async def test_unsupported_register_is_skipped(hass: HomeAssistant, server: Fake
     server.requests.clear()
     await coordinator.async_refresh()
     assert (1, 4, 0x124) not in server.requests
+
+
+DEVICE_FAILURE_WARNING = "Register ambient_temp (0x0121) meldet einen Gerätefehler"
+
+
+async def test_device_failure_is_read_per_register(
+    hass: HomeAssistant, server: FakeModbusServer, caplog: pytest.LogCaptureFixture
+) -> None:
+    """Exception 4 auf 0x121: der Rest des Blocks und alle anderen Blöcke liefern Werte."""
+    server.device_failures.add(0x121)  # ambient_temp, Block 0x120–0x124
+    entry = await setup_modbus(hass, server)
+    coordinator = entry.runtime_data
+    ambient = eid(hass, "sensor", "ambient_temp")
+    assert entry.state is ConfigEntryState.LOADED
+    assert coordinator.data["ambient_temp"] is None
+    assert coordinator.unsupported == set()  # nicht dauerhaft ausgelassen
+    assert hass.states.get(ambient).state == STATE_UNAVAILABLE
+    assert hass.states.get(eid(hass, "sensor", "room_temp")).state == "21.1"
+    assert hass.states.get(eid(hass, "sensor", "dhw_tank_temp")).state == "45.2"
+    assert caplog.text.count(DEVICE_FAILURE_WARNING) == 1
+
+    # Scheitert es weiter: direkt registerweise, ohne zweite Warnung.
+    server.requests.clear()
+    await coordinator.async_refresh()
+    assert server.requests.count((1, 4, 0x120)) == 1  # kein Blockzugriff vorab
+    assert (1, 4, 0x121) in server.requests
+    assert (1, 4, 0x122) in server.requests
+    assert coordinator.last_update_success
+    assert coordinator.unsupported == set()
+    assert hass.states.get(ambient).state == STATE_UNAVAILABLE
+    assert caplog.text.count(DEVICE_FAILURE_WARNING) == 1
+
+    # Antwortet es wieder, hat die Entität wieder einen Wert …
+    server.device_failures.clear()
+    await coordinator.async_refresh()
+    assert hass.states.get(ambient).state == "-3.5"
+    assert "Register ambient_temp (0x0121) antwortet wieder" in caplog.text
+
+    # … und der Block wird wieder als Ganzes gelesen.
+    server.requests.clear()
+    await coordinator.async_refresh()
+    assert (1, 4, 0x120) in server.requests
+    assert (1, 4, 0x121) not in server.requests
+
+    # Ein erneuter Übergang warnt erneut.
+    server.device_failures.add(0x121)
+    await coordinator.async_refresh()
+    assert caplog.text.count(DEVICE_FAILURE_WARNING) == 2
+
+
+async def test_device_failure_everywhere_fails_the_update(
+    hass: HomeAssistant, server: FakeModbusServer
+) -> None:
+    """Melden alle Register Exception 4, ist das ein Ausfall — mit Adresse in der Meldung."""
+    entry = await setup_modbus(hass, server)
+    coordinator = entry.runtime_data
+    server.device_failures.update(server.input, server.holding)
+    await coordinator.async_refresh()
+    assert not coordinator.last_update_success
+    assert isinstance(coordinator.last_exception, UpdateFailed)
+    assert re.search(r"@0x[0-9A-F]{4} \(Anzahl 1\)", str(coordinator.last_exception))
+    assert coordinator.unsupported == set()
+    assert hass.states.get(eid(hass, "sensor", "room_temp")).state == STATE_UNAVAILABLE
+
+
+async def test_device_failure_survives_total_failure_without_second_warning(
+    hass: HomeAssistant, server: FakeModbusServer, caplog: pytest.LogCaptureFixture
+) -> None:
+    """Scheitert 0x121 vor, während und nach einem Totalausfall, bleibt es bei einer Warnung."""
+    server.device_failures.add(0x121)
+    entry = await setup_modbus(hass, server)
+    coordinator = entry.runtime_data
+    assert caplog.text.count(DEVICE_FAILURE_WARNING) == 1
+
+    server.device_failures.update(server.input, server.holding)
+    await coordinator.async_refresh()
+    assert not coordinator.last_update_success
+
+    server.device_failures = {0x121}
+    await coordinator.async_refresh()
+    assert coordinator.last_update_success
+    assert hass.states.get(eid(hass, "sensor", "ambient_temp")).state == STATE_UNAVAILABLE
+    assert hass.states.get(eid(hass, "sensor", "room_temp")).state == "21.1"
+    assert caplog.text.count(DEVICE_FAILURE_WARNING) == 1
+    # Nur während des Ausfalls gescheiterte Register werden nicht nachträglich gemeldet.
+    assert caplog.text.count("Gerätefehler (Modbus-Exception 4)") == 1
+
+
+async def retry_setup(hass: HomeAssistant) -> None:
+    """Den nächsten Einrichtungsversuch vorspulen (Backoff höchstens 80 s)."""
+    async_fire_time_changed(hass, dt_util.utcnow() + timedelta(seconds=200))
+    await hass.async_block_till_done(wait_background_tasks=True)
+
+
+async def test_device_failure_everywhere_retries_setup(
+    hass: HomeAssistant, server: FakeModbusServer, caplog: pytest.LogCaptureFixture
+) -> None:
+    """Jeder Neuversuch baut einen neuen Coordinator — und warnt trotzdem nicht je Register."""
+    server.device_failures.update(server.input, server.holding)
+    entry = await setup_modbus(hass, server, loads=False)
+    assert entry.state is ConfigEntryState.SETUP_RETRY
+    assert "Gerätefehler (Modbus-Exception 4)" not in caplog.text
+
+    server.requests.clear()
+    await retry_setup(hass)
+    assert server.requests  # der Neuversuch hat gelesen
+    assert entry.state is ConfigEntryState.SETUP_RETRY
+    assert "Gerätefehler (Modbus-Exception 4)" not in caplog.text
+
+    # Antwortet der Rest wieder, warnt nur das weiter scheiternde Register.
+    server.device_failures = {0x121}
+    await retry_setup(hass)
+    assert entry.state is ConfigEntryState.LOADED
+    assert caplog.text.count("Gerätefehler (Modbus-Exception 4)") == 1
+    assert caplog.text.count(DEVICE_FAILURE_WARNING) == 1
 
 
 POWER_KEYS = ("power_total", "power_l1", "power_l2", "power_l3")

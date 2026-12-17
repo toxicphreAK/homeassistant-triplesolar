@@ -6,7 +6,7 @@ import logging
 import re
 from datetime import timedelta
 from functools import partial
-from unittest.mock import AsyncMock, patch
+from unittest.mock import AsyncMock, Mock, patch
 
 import pytest
 from homeassistant.config_entries import ConfigEntryState
@@ -579,7 +579,13 @@ async def test_rediscovery_only_after_connection_errors(
     assert coordinator.last_update_success
 
     discover = AsyncMock(side_effect=DiscoveryTimeout("nichts"))
-    with patch("custom_components.triplesolar.coordinator.discover_service", discover):
+    # Frisch gebooteter Host (wie ein CI-Runner): die erste Suche darf nicht
+    # an der 5-min-Drossel scheitern, nur weil time.monotonic() noch klein ist.
+    # Nur den Namen ``time`` im Coordinator ersetzen, nicht time.monotonic global (Event-Loop).
+    young_host = patch(
+        "custom_components.triplesolar.coordinator.time", Mock(monotonic=Mock(return_value=60.0))
+    )
+    with patch("custom_components.triplesolar.coordinator.discover_service", discover), young_host:
         if code is None:
             await any_server.stop()
             await coordinator.async_refresh()

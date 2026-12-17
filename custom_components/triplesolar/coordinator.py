@@ -147,7 +147,9 @@ class ModbusCoordinator(DataUpdateCoordinator[dict[str, Any]]):
         # einmal, nicht in jedem Neuversuch; die Entwarnung danach ebenso.
         self._first_fetch = True
         self._failure_reported = False
-        self._last_rediscovery = 0.0
+        # ``None`` bis zur ersten Suche: ``time.monotonic()`` zählt ab Systemstart,
+        # ein Startwert 0.0 unterdrückte sie in den ersten 5 min nach dem Booten.
+        self._last_rediscovery: float | None = None
         # Keep-Alive: zuletzt geschriebenes Budget (Rohwert, ``None`` = keine
         # Grenze) und ob eine Betriebsart ≠ aus per Modbus vorgegeben ist.
         self._power_budget: int | None = None
@@ -220,7 +222,7 @@ class ModbusCoordinator(DataUpdateCoordinator[dict[str, Any]]):
         if entry.data[CONF_CONNECTION] != CONNECTION_MODBUS_TLS:
             return
         now = time.monotonic()
-        if now - self._last_rediscovery < REDISCOVERY_INTERVAL_S:
+        if self._last_rediscovery is not None and now - self._last_rediscovery < REDISCOVERY_INTERVAL_S:
             return
         self._last_rediscovery = now
         try:

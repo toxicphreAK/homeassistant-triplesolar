@@ -24,7 +24,7 @@ from custom_components.triplesolar.const import (
     CONNECTION_MODBUS_TLS,
     DOMAIN,
 )
-from custom_components.triplesolar.modbus import ModbusError, TlsCredentials
+from custom_components.triplesolar.modbus import ModbusError, ModbusExceptionResponse, TlsCredentials
 from custom_components.triplesolar.pairing import DiscoveredService, DiscoveryTimeout
 
 from .fakes import HOSTNAME, FakeModbusServer, FakePki, sample_registers
@@ -153,6 +153,42 @@ async def test_tcp_flow(hass: HomeAssistant) -> None:
 
 async def test_tcp_flow_cannot_connect(hass: HomeAssistant) -> None:
     with patch(f"{CF}.async_test_modbus", AsyncMock(side_effect=ModbusError("weg"))):
+        result = await start(hass, CONNECTION_MODBUS_TCP)
+        result = await hass.config_entries.flow.async_configure(
+            result["flow_id"], {CONF_HOST: "10.0.0.9", CONF_PORT: 502, CONF_UNIT_ID: 1, CONF_MODULES: "1"}
+        )
+    assert result["errors"] == {"base": "cannot_connect"}
+
+
+async def test_tcp_flow_refused(hass: HomeAssistant) -> None:
+    """Port zu (Modus „Unsicher" aus): eigener Hinweis mit dem Port statt cannot_connect."""
+    srv = await FakeModbusServer().start()
+    port = srv.port
+    await srv.stop()
+    result = await start(hass, CONNECTION_MODBUS_TCP)
+    result = await hass.config_entries.flow.async_configure(
+        result["flow_id"], {CONF_HOST: "127.0.0.1", CONF_PORT: port, CONF_UNIT_ID: 1, CONF_MODULES: "1"}
+    )
+    assert result["errors"] == {"base": "tcp_refused"}
+    assert result["description_placeholders"] == {"port": str(port)}
+
+
+@pytest.mark.parametrize(
+    "error",
+    [
+        pytest.param(TimeoutError(), id="timeout"),
+        pytest.param(ConnectionResetError(), id="transfer"),
+        pytest.param(ModbusExceptionResponse(0x04, 4), id="modbus_exception"),
+    ],
+)
+async def test_tcp_flow_other_errors_cannot_connect(hass: HomeAssistant, error: Exception) -> None:
+    """Nur eine abgelehnte Verbindung bekommt den eigenen Hinweis."""
+    if isinstance(error, ModbusError):
+        side_effect = error
+    else:
+        side_effect = ModbusError("weg")
+        side_effect.__cause__ = error
+    with patch(f"{CF}.async_test_modbus", AsyncMock(side_effect=side_effect)):
         result = await start(hass, CONNECTION_MODBUS_TCP)
         result = await hass.config_entries.flow.async_configure(
             result["flow_id"], {CONF_HOST: "10.0.0.9", CONF_PORT: 502, CONF_UNIT_ID: 1, CONF_MODULES: "1"}

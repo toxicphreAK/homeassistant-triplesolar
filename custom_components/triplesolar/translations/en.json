@@ -68,6 +68,7 @@
     },
     "error": {
       "cannot_connect": "Cannot connect",
+      "tcp_refused": "The heat pump refused the connection on port {port}. Enable unencrypted Modbus TCP in myTripleSolar (I/O → Modbus TCP mode → Insecure) and check the port.",
       "invalid_auth": "Invalid credentials",
       "cloud_rejected": "The myTripleSolar cloud rejected the request before checking the credentials. The unofficial interface has probably changed; details are in the log.",
       "no_heat_pumps": "No heat pump in this account",

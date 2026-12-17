@@ -266,6 +266,10 @@ CONFIG = {
     },
     "error": {
         "cannot_connect": ("Cannot connect", "Verbindung fehlgeschlagen"),
+        "tcp_refused": (
+            "The heat pump refused the connection on port {port}. Enable unencrypted Modbus TCP in myTripleSolar (I/O → Modbus TCP mode → Insecure) and check the port.",
+            "Die Wärmepumpe hat die Verbindung auf Port {port} abgelehnt. Unverschlüsseltes Modbus TCP in myTripleSolar einschalten (I/O → Modbus-TCP-Modus → Unsicher) und den Port prüfen.",
+        ),
         "invalid_auth": ("Invalid credentials", "Anmeldedaten ungültig"),
         "cloud_rejected": (
             "The myTripleSolar cloud rejected the request before checking the credentials. The unofficial interface has probably changed; details are in the log.",

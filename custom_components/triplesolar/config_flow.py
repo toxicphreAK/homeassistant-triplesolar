@@ -224,6 +224,7 @@ class TripleSolarConfigFlow(ConfigFlow, domain=DOMAIN):
 
     async def async_step_modbus_tcp(self, user_input: dict[str, Any] | None = None) -> ConfigFlowResult:
         errors: dict[str, str] = {}
+        placeholders: dict[str, str] | None = None
         if user_input is not None:
             data = {
                 CONF_CONNECTION: CONNECTION_MODBUS_TCP,
@@ -238,7 +239,14 @@ class TripleSolarConfigFlow(ConfigFlow, domain=DOMAIN):
                 await async_test_modbus(self.hass, data)
             except ModbusError as exc:
                 _LOGGER.warning("Modbus TCP zu %s: %s", data[CONF_HOST], exc)
-                errors["base"] = "cannot_connect"
+                # Abgelehnt heißt: Anlage erreichbar, aber der Port ist zu – fast
+                # immer ist der Modus „Unsicher" in myTripleSolar nicht an (#3).
+                # Ein Timeout deutet dagegen auf eine falsche IP.
+                if isinstance(exc.__cause__, ConnectionRefusedError):
+                    errors["base"] = "tcp_refused"
+                    placeholders = {"port": str(data[CONF_PORT])}
+                else:
+                    errors["base"] = "cannot_connect"
             else:
                 return self.async_create_entry(title=data[CONF_HOST], data=data)
         return self.async_show_form(
@@ -252,6 +260,7 @@ class TripleSolarConfigFlow(ConfigFlow, domain=DOMAIN):
                 }
             ),
             errors=errors,
+            description_placeholders=placeholders,
         )
 
     # --- Cloud ---------------------------------------------------------------

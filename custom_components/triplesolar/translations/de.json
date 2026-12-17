@@ -68,6 +68,7 @@
     },
     "error": {
       "cannot_connect": "Verbindung fehlgeschlagen",
+      "tcp_refused": "Die Wärmepumpe hat die Verbindung auf Port {port} abgelehnt. Unverschlüsseltes Modbus TCP in myTripleSolar einschalten (I/O → Modbus-TCP-Modus → Unsicher) und den Port prüfen.",
       "invalid_auth": "Anmeldedaten ungültig",
       "cloud_rejected": "Die myTripleSolar-Cloud hat die Anfrage abgelehnt, bevor sie die Anmeldedaten geprüft hat. Vermutlich hat sich die inoffizielle Schnittstelle geändert; Details stehen im Log.",
       "no_heat_pumps": "Keine Wärmepumpe in diesem Konto",

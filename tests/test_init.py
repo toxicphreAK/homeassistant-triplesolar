@@ -29,6 +29,7 @@ from homeassistant.util import dt as dt_util
 from pytest_homeassistant_custom_component.common import MockConfigEntry, async_fire_time_changed
 
 from custom_components.triplesolar import MODBUS_PLATFORMS, MODBUS_WRITE_PLATFORMS
+from custom_components.triplesolar.binary_sensor import _modbus_descriptions as binary_sensor_descriptions
 from custom_components.triplesolar.cloud import CloudError
 from custom_components.triplesolar.const import (
     CONF_CLIENT_CERT,
@@ -46,11 +47,11 @@ from custom_components.triplesolar.const import (
     DEFAULT_MODBUS_SCAN_S,
     DOMAIN,
 )
-from custom_components.triplesolar.coordinator import DEVICE_FAILURE_RETRY_S
+from custom_components.triplesolar.coordinator import DEVICE_FAILURE_RETRY_S, ModbusCoordinator
 from custom_components.triplesolar.diagnostics import async_get_config_entry_diagnostics
 from custom_components.triplesolar.modbus import ModbusClient, ModbusExceptionResponse
 from custom_components.triplesolar.pairing import DiscoveryTimeout
-from custom_components.triplesolar.registers import RegisterType
+from custom_components.triplesolar.registers import HeatPumpState, RegisterType
 from custom_components.triplesolar.release_notes import Release, ReleaseNotesError
 
 from .fakes import HOSTNAME, FakeModbusServer, FakePki, sample_registers
@@ -90,8 +91,19 @@ async def server():
 
 
 async def setup_modbus(
-    hass: HomeAssistant, server: FakeModbusServer, *, loads: bool = True, **extra
+    hass: HomeAssistant,
+    server: FakeModbusServer,
+    *,
+    loads: bool = True,
+    enabled: tuple[str, ...] = (),
+    disabled: tuple[str, ...] = (),
+    **extra,
 ) -> MockConfigEntry:
+    """Modbus-TCP-Eintrag einrichten.
+
+    ``enabled`` / ``disabled``: Sensoren, die schon vor dem ersten Abruf ein-
+    bzw. ausgeschaltet sind — gelesen werden nur Register angelegter Entitäten.
+    """
     entry = MockConfigEntry(
         domain=DOMAIN,
         unique_id=f"127.0.0.1:{server.port}",
@@ -105,6 +117,12 @@ async def setup_modbus(
         },
     )
     entry.add_to_hass(hass)
+    registry = er.async_get(hass)
+    for keys, disabled_by in ((enabled, None), (disabled, er.RegistryEntryDisabler.USER)):
+        for key in keys:
+            registry.async_get_or_create(
+                "sensor", DOMAIN, f"127.0.0.1-{key}", config_entry=entry, disabled_by=disabled_by
+            )
     assert await hass.config_entries.async_setup(entry.entry_id) is loads
     await hass.async_block_till_done()
     return entry
@@ -136,6 +154,127 @@ async def test_modbus_is_read_only_by_default(hass: HomeAssistant, server: FakeM
     assert domains == {"sensor", "binary_sensor"}
     assert not domains & set(MODBUS_WRITE_PLATFORMS)
     assert not server.writes
+
+
+def read_addresses(server: FakeModbusServer, function: int) -> set[int]:
+    """Alle Adressen, die Lesezugriffe mit ``function`` (3 Holding, 4 Input) abdecken."""
+    return {
+        address
+        for f, start, count in server.reads
+        if f == function
+        for address in range(start, start + count)
+    }
+
+
+async def test_fetch_reads_only_registers_of_added_entities(
+    hass: HomeAssistant, server: FakeModbusServer
+) -> None:
+    """Weder Holding-Register noch Register standardmäßig deaktivierter Entitäten (#3)."""
+    entry = await setup_modbus(hass, server)
+    coordinator = entry.runtime_data
+    registry_entries = er.async_entries_for_config_entry(er.async_get(hass), entry.entry_id)
+    off = {e.unique_id.removeprefix("127.0.0.1-") for e in registry_entries if e.disabled}
+    assert {"sc_status", "room_setpoint", "relative_humidity", "power_l1", "m1_cooling_valve"} <= off
+
+    # Schon der erste Abruf liest die Register der Entitäten — sie haben sofort Werte.
+    assert hass.states.get(eid(hass, "sensor", "dhw_tank_temp")).state == "45.2"
+    assert not read_addresses(server, 3)
+    read = read_addresses(server, 4)
+    assert not read & {coordinator.registers[key].address for key in off}
+    assert {0x0, *range(0x1, 0x15), 0x680, 0x681} <= read  # Zustand, Meldungen, Leistungen
+
+    # Eingeschaltet (Neuladen des Eintrags) wird das Register wieder gelesen.
+    server.reads.clear()
+    room_setpoint = await enable(hass, entry, "sensor", "room_setpoint")
+    assert 0x123 in read_addresses(server, 4)
+    assert hass.states.get(room_setpoint).state == "21.0"
+
+
+@pytest.mark.usefixtures("write_platforms")
+async def test_entities_are_unavailable_until_the_first_fetch(
+    hass: HomeAssistant, server: FakeModbusServer
+) -> None:
+    """Der erste Abruf folgt erst nach dem Hinzufügen: bis dahin kein ``unknown``, keine erfundene 0."""
+    before_first_fetch: list[dict[str, str]] = []
+    read_registers = ModbusCoordinator._async_read_registers
+
+    async def record_states_then_read(coordinator: ModbusCoordinator) -> dict:
+        if not before_first_fetch:
+            before_first_fetch.append(entry_states(hass, coordinator.config_entry))
+        return await read_registers(coordinator)
+
+    with patch.object(ModbusCoordinator, "_async_read_registers", record_states_then_read):
+        entry = await setup_modbus(hass, server)
+    [states] = before_first_fetch
+    domains = {e.domain for e in er.async_entries_for_config_entry(er.async_get(hass), entry.entry_id)}
+    assert domains == {"sensor", "binary_sensor", "number", "select", "switch"}
+    derived = {"active_messages", "fault", "m1_cop", "m1_electric_energy"}
+    assert {f"127.0.0.1-{key}" for key in derived} <= states.keys()
+    assert set(states.values()) == {STATE_UNAVAILABLE}, states
+
+    states = entry_states(hass, entry)
+    assert STATE_UNAVAILABLE not in states.values(), states
+    assert states["127.0.0.1-active_messages"] == "1"
+
+
+@pytest.mark.usefixtures("write_platforms")
+async def test_write_entities_read_their_holding_registers(
+    hass: HomeAssistant, server: FakeModbusServer
+) -> None:
+    await setup_modbus(hass, server)
+    holding = read_addresses(server, 3)
+    assert {0x1101, 0x1108, 0x3101, 0x310A, *range(0x3601, 0x3604), *range(0x3801, 0x3804)} <= holding
+    # Kühlen und Modbus-Steuerung sind standardmäßig aus.
+    assert not holding & {0x2101, 0x2107, 0xB101, 0xB102, 0xB103}
+
+
+ENERGY_KEYS = ("m1_electric_energy", "m1_heat_energy_heating", "m1_heat_energy_cooling")
+
+
+@pytest.mark.parametrize("disabled", [("m1_cop",), ENERGY_KEYS], ids=["energy_counters_only", "cop_only"])
+async def test_derived_sensors_read_their_sources(
+    hass: HomeAssistant, server: FakeModbusServer, disabled: tuple[str, ...]
+) -> None:
+    """COP und Energiezähler lesen die Leistungen eines Moduls auch ohne deren Sensoren."""
+    off = ("m1_electric_power", "m1_sink_power", *disabled)
+    await setup_modbus(hass, server, disabled=off)
+    assert [key for key in off if hass.states.get(eid(hass, "sensor", key)) is not None] == []
+    assert {0x680, 0x681} <= read_addresses(server, 4)
+    if "m1_cop" not in disabled:
+        assert hass.states.get(eid(hass, "sensor", "m1_cop")).state == "3.28"
+    assert hass.states.get(eid(hass, "sensor", "active_messages")).state == "1"
+
+
+def test_modbus_binary_sensors_register_what_they_read() -> None:
+    """Der Wert jedes Binärsensors hängt nur an seinen angemeldeten Registern (Störung: 0x0)."""
+    descriptions = {desc.key: desc for desc in binary_sensor_descriptions(2)}
+    assert descriptions["fault"].register_keys == ("heat_pump_state",)
+    for key, desc in descriptions.items():
+        assert desc.value_fn({}) is None, key
+        assert desc.value_fn(dict.fromkeys(desc.register_keys, 0)) is not None, key
+
+
+async def test_removed_entities_no_longer_read_their_registers(
+    hass: HomeAssistant, server: FakeModbusServer
+) -> None:
+    """Ohne Entität bleibt nur 0x0, damit der Abruf die Verbindung prüft; Gerätefehler sind vergessen."""
+    server.device_failures.add(0x121)  # ambient_temp
+    entry = await setup_modbus(hass, server)
+    coordinator = entry.runtime_data
+    assert set(coordinator.device_failures) == {"ambient_temp"}
+
+    registry = er.async_get(hass)
+    for entity in er.async_entries_for_config_entry(registry, entry.entry_id):
+        registry.async_remove(entity.entity_id)
+    await hass.async_block_till_done()
+    server.reads.clear()
+    await coordinator.async_refresh()
+    assert coordinator.last_update_success
+    assert server.reads == [(4, 0x0, 1)]
+    assert coordinator.data == {"heat_pump_state": HeatPumpState.DHW_PRIO}
+    diag = await async_get_config_entry_diagnostics(hass, entry)
+    assert diag["device_failure_registers"] == []
+    assert diag["read_blocks"] == [{"type": "input", "address": "0x0000", "count": 1, "result": "ok"}]
 
 
 @pytest.mark.usefixtures("write_platforms")
@@ -234,7 +373,7 @@ async def test_write_out_of_range_is_rejected(hass: HomeAssistant, server: FakeM
 async def test_unsupported_register_is_skipped(hass: HomeAssistant, server: FakeModbusServer) -> None:
     """Ältere Firmware ohne 0x124: der Rest des Blocks liest weiter."""
     del server.input[0x124]
-    entry = await setup_modbus(hass, server)
+    entry = await setup_modbus(hass, server, enabled=ROOM_INPUTS_OFF)
     coordinator = entry.runtime_data
     assert coordinator.unsupported == {"input_modulation"}
     assert hass.states.get(eid(hass, "sensor", "room_temp")).state == "21.1"
@@ -253,7 +392,7 @@ async def test_unsupported_register_mid_block_splits_it(
 ) -> None:
     """Ein Loch mitten im Block: davor und dahinter je ein Teilblock."""
     del server.input[0x122]
-    entry = await setup_modbus(hass, server)
+    entry = await setup_modbus(hass, server, enabled=ROOM_INPUTS_OFF)
     coordinator = entry.runtime_data
     assert coordinator.unsupported == {"relative_humidity"}
 
@@ -264,6 +403,10 @@ async def test_unsupported_register_mid_block_splits_it(
     assert hass.states.get(eid(hass, "sensor", "ambient_temp")).state == "-3.5"
     block = next(b for b in coordinator.block_report() if b["address"] == "0x0120")
     assert block["result"] == "in Teilblöcken"
+
+
+# Standardmäßig deaktiviert; erst mit ihnen ist 0x120–0x124 ein Block.
+ROOM_INPUTS_OFF = ("relative_humidity", "room_setpoint", "input_modulation")
 
 
 def input_reads(server: FakeModbusServer, first: int, last: int) -> list[tuple[int, int, int]]:
@@ -290,7 +433,7 @@ async def test_device_failure_is_paused_and_retried_after_10_min(
 ) -> None:
     """Exception 4 auf 0x121: 10 min Pause, der Rest des Blocks und alle anderen Blöcke liefern Werte."""
     server.device_failures.add(0x121)  # ambient_temp, Block 0x120–0x124
-    entry = await setup_modbus(hass, server)
+    entry = await setup_modbus(hass, server, enabled=ROOM_INPUTS_OFF)
     coordinator = entry.runtime_data
     ambient = eid(hass, "sensor", "ambient_temp")
     assert entry.state is ConfigEntryState.LOADED
@@ -345,9 +488,9 @@ async def test_device_failure_still_failing_after_pause_is_paused_again(
 ) -> None:
     """Exception 4 auf 0x120 und 0x122: Teilblöcke 0x121 und 0x123–0x124, nie dauerhaft ausgelassen."""
     server.device_failures.update({0x120, 0x122})
-    entry = await setup_modbus(hass, server)
+    entry = await setup_modbus(hass, server, enabled=ROOM_INPUTS_OFF)
     coordinator = entry.runtime_data
-    room = eid(hass, "sensor", "room_temp")  # relative_humidity ist standardmäßig deaktiviert
+    room = eid(hass, "sensor", "room_temp")
     assert set(coordinator.device_failures) == {"room_temp", "relative_humidity"}
 
     server.reads.clear()
@@ -400,7 +543,7 @@ async def test_block_result_at_retry_time_reflects_single_reads(
 ) -> None:
     """Scheitert der ganze Block (#3), liest die Wiederholung nur einzeln: „registerweise"."""
     server.device_failures.update({*range(0x120, 0x125), 0x16})
-    entry = await setup_modbus(hass, server)
+    entry = await setup_modbus(hass, server, enabled=ROOM_INPUTS_OFF)
     coordinator = entry.runtime_data
     assert coordinator.last_update_success
 
@@ -671,7 +814,7 @@ async def test_first_fetch_with_exception_2_and_otherwise_4_is_a_total_failure(
     for address in range(0x1A, 0x1E):  # Leistungsaufnahme: Exception 2
         del server.input[address]
     server.device_failures.update(server.input, server.holding)  # der Rest: Exception 4
-    entry = await setup_modbus(hass, server)
+    entry = await setup_modbus(hass, server, enabled=PHASE_POWER)
     coordinator = entry.runtime_data
     assert entry.state is ConfigEntryState.LOADED
     assert not coordinator.last_update_success
@@ -702,7 +845,7 @@ async def test_modbus_diagnostics_report_each_read_block(
     for address in range(0x1A, 0x1E):  # Leistungsaufnahme, eigener Block
         del server.input[address]
     server.device_failures.add(0x121)  # ambient_temp, Block 0x120–0x124
-    entry = await setup_modbus(hass, server)
+    entry = await setup_modbus(hass, server, enabled=(*PHASE_POWER, *ROOM_INPUTS_OFF))
     assert entry.runtime_data.last_update_success
     assert FIRST_FETCH_FAILED not in caplog.text
 
@@ -805,12 +948,13 @@ async def test_cloud_setup_still_retries(hass: HomeAssistant) -> None:
 
 
 POWER_KEYS = ("power_total", "power_l1", "power_l2", "power_l3")
+PHASE_POWER = POWER_KEYS[1:]  # standardmäßig deaktiviert
 
 
 async def enable_phase_power(hass: HomeAssistant, entry: MockConfigEntry) -> None:
     """Die standardmäßig deaktivierten Phasen-Sensoren einschalten (ein Reload)."""
     registry = er.async_get(hass)
-    for key in POWER_KEYS[1:]:
+    for key in PHASE_POWER:
         entity = registry.async_get(eid(hass, "sensor", key))
         assert entity.disabled, key
         registry.async_update_entity(entity.entity_id, disabled_by=None)

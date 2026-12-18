@@ -5,6 +5,8 @@ from __future__ import annotations
 import asyncio
 import logging
 import time
+from collections import Counter
+from collections.abc import Iterable
 from datetime import datetime, timedelta
 from typing import Any
 
@@ -94,6 +96,9 @@ POWER_BUDGET_KEY = "control_power_budget"
 OPERATING_MODE_KEY = "control_operating_mode"
 # Gelesen, wenn ohne Budget nur die Modbus-Steuerung Verkehr braucht.
 KEEP_ALIVE_READ_KEY = "heat_pump_state"
+# In jedem Abruf gelesen, auch ohne Entität dazu: sonst prüfte ein Abruf ohne
+# angemeldete Register die Verbindung gar nicht.
+CONNECTION_CHECK_KEY = "heat_pump_state"
 
 
 def block_failure(exc: ModbusError) -> str:
@@ -130,8 +135,11 @@ async def async_create_modbus_client(hass: HomeAssistant, data: dict[str, Any]) 
 
 
 class ModbusCoordinator(DataUpdateCoordinator[dict[str, Any]]):
-    """Liest alle dokumentierten Register, schreibt Holding-Register.
+    """Liest die Register der angemeldeten Entitäten, schreibt Holding-Register.
 
+    Entitäten melden beim Hinzufügen die Register an, die sie anzeigen
+    (``async_register_keys``); standardmäßig deaktivierte Entitäten legt
+    Home Assistant gar nicht an, ihre Register kosten also keine Anfrage.
     Nach Schreibzugriffen auf die Modbus-Steuerung hält ein eigener Timer
     (``CONTROL_KEEP_ALIVE_S``) Budget und Steuerung bei der Anlage wach.
     """
@@ -158,7 +166,13 @@ class ModbusCoordinator(DataUpdateCoordinator[dict[str, Any]]):
         # Je Register aus ``device_failures``: ab wann (``time.monotonic()``)
         # es erneut gelesen wird.
         self._retry_at: dict[str, float] = {}
-        self._blocks: list[ReadBlock] = plan_reads(list(self.registers.values()))
+        # Angemeldete Register mit der Zahl der Entitäten, die sie brauchen
+        # (COP und Energiezähler teilen sich die Leistung eines Moduls).
+        self._registered: Counter[str] = Counter()
+        # Leseplan des letzten Abrufs; neu geplant wird erst vor dem nächsten,
+        # nicht bei jeder Anmeldung während des Plattform-Setups.
+        self._blocks: list[ReadBlock] = []
+        self._plan_stale = True
         # Diagnose: Ergebnis je Block im letzten Abruf, letzter gelungener Abruf.
         self.block_results: dict[ReadBlock, str] = {}
         self.last_success: datetime | None = None
@@ -198,7 +212,38 @@ class ModbusCoordinator(DataUpdateCoordinator[dict[str, Any]]):
         self.last_success = dt_util.utcnow()
         return data
 
+    @callback
+    def async_register_keys(self, keys: Iterable[str]) -> CALLBACK_TYPE:
+        """Register einer Entität anmelden; der Rückgabewert meldet sie wieder ab."""
+        needed = Counter(keys)
+        if unknown := needed.keys() - self.registers.keys():
+            raise ValueError(f"Unbekannte Register: {sorted(unknown)}")
+        self._registered += needed
+        self._plan_stale = True
+
+        @callback
+        def unregister() -> None:
+            self._registered -= needed
+            self._plan_stale = True
+
+        return unregister
+
+    def _replan_reads(self) -> None:
+        """Leseplan aus den angemeldeten Registern, falls sich die geändert haben.
+
+        Ein abgemeldetes Register wird nicht mehr gelesen; ein Gerätefehler
+        dazu wäre veraltet und verschwindet aus ``device_failures``.
+        """
+        if not self._plan_stale:
+            return
+        self._plan_stale = False
+        keys = self._registered.keys() | {CONNECTION_CHECK_KEY}
+        for key in self.device_failures.keys() - keys:
+            self._forget_device_failure(key)
+        self._blocks = plan_reads([self.registers[key] for key in keys])
+
     async def _async_read_registers(self) -> dict[str, Any]:
+        self._replan_reads()
         failing_before = set(self.device_failures)
         now = time.monotonic()
         paused = {key for key, retry_at in self._retry_at.items() if now < retry_at}

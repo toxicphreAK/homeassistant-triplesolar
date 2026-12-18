@@ -23,10 +23,18 @@ from .registers import HeatPumpState
 @dataclass(frozen=True, kw_only=True)
 class TsBinaryDescription(BinarySensorEntityDescription):
     value_fn: Callable[[dict[str, Any]], bool | None]
+    # Modbus-Register, die ``value_fn`` liest (Cloud: keine).
+    register_keys: tuple[str, ...] = ()
 
 
-def _flag(key: str) -> Callable[[dict[str, Any]], bool | None]:
-    return lambda data: None if data.get(key) is None else bool(data[key])
+def _flag(key: str, **kwargs: Any) -> TsBinaryDescription:
+    """Binärsensor, dessen Wert das gleichnamige Modbus-Register ist (≠ 0 = an)."""
+    return TsBinaryDescription(
+        key=key,
+        value_fn=lambda data: None if data.get(key) is None else bool(data[key]),
+        register_keys=(key,),
+        **kwargs,
+    )
 
 
 def _modbus_descriptions(modules: int) -> list[TsBinaryDescription]:
@@ -38,24 +46,19 @@ def _modbus_descriptions(modules: int) -> list[TsBinaryDescription]:
             value_fn=lambda d: (
                 None if d.get("heat_pump_state") is None else d["heat_pump_state"] is HeatPumpState.FAULT
             ),
+            register_keys=("heat_pump_state",),
         ),
-        TsBinaryDescription(key="dhw_demand", translation_key="dhw_demand", value_fn=_flag("dhw_demand")),
-        TsBinaryDescription(key="dhw_valve", translation_key="dhw_valve", value_fn=_flag("dhw_valve")),
-        TsBinaryDescription(key="sh_demand", translation_key="sh_demand", value_fn=_flag("sh_demand")),
-        TsBinaryDescription(
-            key="sc_demand",
-            translation_key="sc_demand",
-            value_fn=_flag("sc_demand"),
-            entity_registry_enabled_default=False,
-        ),
+        _flag("dhw_demand", translation_key="dhw_demand"),
+        _flag("dhw_valve", translation_key="dhw_valve"),
+        _flag("sh_demand", translation_key="sh_demand"),
+        _flag("sc_demand", translation_key="sc_demand", entity_registry_enabled_default=False),
     ]
     for n in range(1, modules + 1):
         items.append(
-            TsBinaryDescription(
-                key=f"m{n}_cooling_valve",
+            _flag(
+                f"m{n}_cooling_valve",
                 translation_key="cooling_valve",
                 translation_placeholders={"module": str(n)},
-                value_fn=_flag(f"m{n}_cooling_valve"),
                 entity_registry_enabled_default=False,
             )
         )
@@ -118,7 +121,7 @@ class TsBinarySensor(TripleSolarEntity, BinarySensorEntity):
     def __init__(
         self, coordinator: ModbusCoordinator | CloudCoordinator, description: TsBinaryDescription
     ) -> None:
-        super().__init__(coordinator, description.key)
+        super().__init__(coordinator, description.key, register_keys=description.register_keys)
         self.entity_description = description
 
     @property

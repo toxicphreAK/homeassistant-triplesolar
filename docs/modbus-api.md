@@ -147,6 +147,15 @@ ob ein Register fehlt.
 
 ## Wie die Integration die Tabelle liest
 
+- **Gelesen wird nur, was eine Entität anzeigt.** Jede Entität meldet beim Hinzufügen die
+  Register an, aus denen sie ihren Wert bildet (abgeleitete wie COP, Energiezähler und aktive
+  Meldungen ihre Quellen), und beim Entfernen wieder ab. Standardmäßig deaktivierte Entitäten
+  (Kühlen, Phasenleistung, Raum-Soll, Feuchte, Modulation 0x124) legt Home Assistant gar nicht
+  an, ihre Register kosten also keine Anfrage; ebenso die Holding-Register, solange die
+  Schreib-Plattformen nicht geladen werden. Wer eine solche Entität einschaltet, lädt den
+  Eintrag neu, danach wird ihr Register wieder gelesen. 0x0 (Gesamtzustand) wird immer gelesen,
+  damit jeder Abruf die Verbindung prüft. Der Leseplan entsteht vor dem nächsten Abruf aus den
+  angemeldeten Registern; ein abgemeldetes Register verschwindet auch aus den Gerätefehlern.
 - **Lesepläne nur über lückenlose Adressen.** 0x15 ist undokumentiert, also wird 0x0–0x14
   und 0x16 getrennt gelesen; ein Server darf eine Lücke mit „Illegal Data Address"
   beantworten, und dann wäre der ganze Block verloren.
@@ -222,7 +231,7 @@ lädt die Integration nur lesende Plattformen (`MODBUS_WRITE_PLATFORMS` in `__in
 |---|---|---|
 | 1 | **Unit-ID** bei TCP/TLS — die Doku nennt nur die RTU-Adresse 43 | 1 (wie das Hersteller-Demo, pymodbus-Standard); in den Optionen änderbar |
 | 2 | **Einheit der Verdichterfrequenz** (0x422) | Hz |
-| 3 | Was steht in den **„optional"**-Registern 0x120–0x124 ohne Fühler? **Teilweise beantwortet** (Log aus #3, Firmware 2026.11.05.0, Modbus TLS): einzeln gelesen antworten 0x120 (Raumtemperatur), 0x122 (rel. Feuchte), 0x123 (Raum-Soll) und 0x124 (Modulation) mit **Exception 4**, 0x121 (Außentemperatur) liefert einen Wert. Auch 0x66 (Kühlen, Vorlauf-Soll) antwortet ohne aktive Kühlung mit Exception 4. Offen: ob ein angeschlossener Fühler die Exception beseitigt, und welche 3 weiteren Register scheitern (das Log nennt 8 Register mit Exception 4, Home Assistant zeigt nur die letzten 5). | Register mit Exception 4 werden nicht ausgelassen, sondern weiter gelesen; die Entität ist so lange „nicht verfügbar" (siehe „Wie die Integration die Tabelle liest"). Bei den optionalen Registern (Kühlen, Raumregelung) meldet das Log das nur als Info mit Hinweis auf fehlenden Fühler bzw. fehlendes Zubehör. Feuchte, Raum-Soll, Modulation standardmäßig deaktiviert |
+| 3 | Was steht in den **„optional"**-Registern 0x120–0x124 ohne Fühler? **Teilweise beantwortet** (Log aus #3, Firmware 2026.11.05.0, Modbus TLS): einzeln gelesen antworten 0x120 (Raumtemperatur), 0x122 (rel. Feuchte), 0x123 (Raum-Soll) und 0x124 (Modulation) mit **Exception 4**, 0x121 (Außentemperatur) liefert einen Wert. Auch 0x66 (Kühlen, Vorlauf-Soll) antwortet ohne aktive Kühlung mit Exception 4. Offen: ob ein angeschlossener Fühler die Exception beseitigt, und welche 3 weiteren Register scheitern (das Log nennt 8 Register mit Exception 4, Home Assistant zeigt nur die letzten 5). | Register mit Exception 4 werden nicht ausgelassen, sondern weiter gelesen; die Entität ist so lange „nicht verfügbar" (siehe „Wie die Integration die Tabelle liest"). Bei den optionalen Registern (Kühlen, Raumregelung) meldet das Log das nur als Info mit Hinweis auf fehlenden Fühler bzw. fehlendes Zubehör. Feuchte, Raum-Soll, Modulation standardmäßig deaktiviert und dann nicht gelesen |
 | 4 | **Format der Meldungscodes** 0x1–0x14 | roh als Zahl, 0 = kein Eintrag |
 | 5 | ~~Wirken **0xB101–0xB103** nur mit Steuerungstyp „Modbus-Steuerung"? Insbesondere: begrenzt das **Leistungsbudget** auch bei Heizkurve/OpenTherm?~~ **Beantwortet** (Kennisbank, 12/2026): 0xB101/0xB102 nur im Steuerungstyp Modbus, 0xB103 immer — siehe „Direkte Modbus-Steuerung" | Entitäten standardmäßig deaktiviert |
 | 6 | Überlebt ein geschriebenes Profil einen **Zeitplanwechsel** in myTripleSolar? (Zeitpläne schalten Profile) | Automationen sollten Zeitpläne in myTripleSolar abschalten oder das Profil zyklisch setzen |

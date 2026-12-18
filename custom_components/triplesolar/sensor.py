@@ -192,9 +192,12 @@ def register_value(value: Any) -> Any:
     return value
 
 
+MESSAGE_KEYS = tuple(f"message_{n}" for n in range(1, MESSAGE_COUNT + 1))
+
+
 def active_messages(data: dict[str, Any]) -> list[int]:
     """Nicht-leere Meldungscodes aus 0x1…0x14 (0 = kein Eintrag)."""
-    codes = [data.get(f"message_{n}") for n in range(1, MESSAGE_COUNT + 1)]
+    codes = [data.get(key) for key in MESSAGE_KEYS]
     return [c for c in codes if c]
 
 
@@ -243,7 +246,7 @@ class MessagesSensor(TripleSolarEntity[ModbusCoordinator], SensorEntity):
     _attr_state_class = SensorStateClass.MEASUREMENT
 
     def __init__(self, coordinator: ModbusCoordinator) -> None:
-        super().__init__(coordinator, "active_messages")
+        super().__init__(coordinator, "active_messages", register_keys=MESSAGE_KEYS)
 
     @property
     def native_value(self) -> int:
@@ -259,14 +262,15 @@ class CopSensor(TripleSolarEntity[ModbusCoordinator], SensorEntity):
     _attr_state_class = SensorStateClass.MEASUREMENT
 
     def __init__(self, coordinator: ModbusCoordinator, module: int) -> None:
-        super().__init__(coordinator, f"m{module}_cop")
-        self._module = module
+        self._electric_key = f"m{module}_electric_power"
+        self._thermal_key = f"m{module}_sink_power"
+        super().__init__(coordinator, f"m{module}_cop", register_keys=(self._electric_key, self._thermal_key))
         self._attr_translation_placeholders = {"module": str(module)}
 
     @property
     def native_value(self) -> float | None:
         data = self.coordinator_data
-        return cop(data.get(f"m{self._module}_electric_power"), data.get(f"m{self._module}_sink_power"))
+        return cop(data.get(self._electric_key), data.get(self._thermal_key))
 
 
 def integrate_step(
@@ -311,7 +315,7 @@ class IntegratedEnergySensor(TripleSolarEntity[ModbusCoordinator], RestoreSensor
     def __init__(
         self, coordinator: ModbusCoordinator, module: int, kind: str, source_key: str, sign: int
     ) -> None:
-        super().__init__(coordinator, f"m{module}_{kind}")
+        super().__init__(coordinator, f"m{module}_{kind}", register_keys=(source_key,))
         self._attr_translation_key = kind
         self._attr_translation_placeholders = {"module": str(module)}
         self._attr_native_unit_of_measurement = UnitOfEnergy.KILO_WATT_HOUR

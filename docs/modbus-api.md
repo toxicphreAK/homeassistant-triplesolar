@@ -99,14 +99,14 @@ Alle Register sind 16 Bit (**int16**). „value/10" heißt: Rohwert durch 10.
 | 0x61 | Anforderung | 0 / 1 | – |
 | 0x62 | Modulation | value/10 | – |
 | 0x65 | Vorlauftemperatur | value/10 | – |
-| 0x66 | Vorlauf-Soll | value/10 | – |
+| 0x66 | Vorlauf-Soll — ohne aktive Kühlung antwortet die Anlage mit Exception 4 (Firmware 2026.11.05.0, siehe Offener Punkt 3) | value/10 | – |
 | 0x69 | Modulations-Soll (OpenTherm, optional) | value/10 | – |
 | **Eingänge Raumregelung** | | | |
-| 0x120 | Raumtemperatur (optional) | value/10 | 2026.09.01.0 |
+| 0x120 | Raumtemperatur (optional; ohne Fühler Exception 4, siehe Offener Punkt 3) | value/10 | 2026.09.01.0 |
 | 0x121 | Außentemperatur (optional) | value/10 | 2026.09.01.0 |
-| 0x122 | rel. Feuchte (optional) | value/10 | 2026.09.01.0 |
-| 0x123 | Raum-Soll (optional) | value/10 | 2026.09.01.0 |
-| 0x124 | Modulation (optional) | value/10 | 2026.09.01.0 |
+| 0x122 | rel. Feuchte (optional; ohne Fühler Exception 4, siehe Offener Punkt 3) | value/10 | 2026.09.01.0 |
+| 0x123 | Raum-Soll (optional; ohne Fühler Exception 4, siehe Offener Punkt 3) | value/10 | 2026.09.01.0 |
+| 0x124 | Modulation (optional; ohne Fühler Exception 4, siehe Offener Punkt 3) | value/10 | 2026.09.01.0 |
 | **Wärmepumpenmodul 1 / 2** | | | |
 | 0x400 / 0x800 | Zustand | -1 Störung · 0 aus · 1 Heizen Bereitschaft · 2 Pumpenanlauf · 3 Verdichteranlauf · 4 Heizen aktiv · 5 Nachlauf · 6 Kühlen Bereitschaft · 7 Pumpenanlauf · 8 Verdichteranlauf · 9 Kühlen aktiv · 10 Nachlauf | – |
 | 0x422 / 0x822 | Verdichterfrequenz | value/10 | – |
@@ -206,7 +206,7 @@ lädt die Integration nur lesende Plattformen (`MODBUS_WRITE_PLATFORMS` in `__in
 |---|---|---|
 | 1 | **Unit-ID** bei TCP/TLS — die Doku nennt nur die RTU-Adresse 43 | 1 (wie das Hersteller-Demo, pymodbus-Standard); in den Optionen änderbar |
 | 2 | **Einheit der Verdichterfrequenz** (0x422) | Hz |
-| 3 | Was steht in den **„optional"**-Registern 0x120–0x124 ohne Fühler? | wird angezeigt wie gelesen; Feuchte, Raum-Soll, Modulation standardmäßig deaktiviert |
+| 3 | Was steht in den **„optional"**-Registern 0x120–0x124 ohne Fühler? **Teilweise beantwortet** (Log aus #3, Firmware 2026.11.05.0, Modbus TLS): einzeln gelesen antworten 0x120 (Raumtemperatur), 0x122 (rel. Feuchte), 0x123 (Raum-Soll) und 0x124 (Modulation) mit **Exception 4**, 0x121 (Außentemperatur) liefert einen Wert. Auch 0x66 (Kühlen, Vorlauf-Soll) antwortet ohne aktive Kühlung mit Exception 4. Offen: ob ein angeschlossener Fühler die Exception beseitigt, und welche 3 weiteren Register scheitern (das Log nennt 8 Register mit Exception 4, Home Assistant zeigt nur die letzten 5). | Register mit Exception 4 werden nicht ausgelassen, sondern weiter gelesen; die Entität ist so lange „nicht verfügbar" (siehe „Wie die Integration die Tabelle liest"). Feuchte, Raum-Soll, Modulation standardmäßig deaktiviert |
 | 4 | **Format der Meldungscodes** 0x1–0x14 | roh als Zahl, 0 = kein Eintrag |
 | 5 | ~~Wirken **0xB101–0xB103** nur mit Steuerungstyp „Modbus-Steuerung"? Insbesondere: begrenzt das **Leistungsbudget** auch bei Heizkurve/OpenTherm?~~ **Beantwortet** (Kennisbank, 12/2026): 0xB101/0xB102 nur im Steuerungstyp Modbus, 0xB103 immer — siehe „Direkte Modbus-Steuerung" | Entitäten standardmäßig deaktiviert |
 | 6 | Überlebt ein geschriebenes Profil einen **Zeitplanwechsel** in myTripleSolar? (Zeitpläne schalten Profile) | Automationen sollten Zeitpläne in myTripleSolar abschalten oder das Profil zyklisch setzen |

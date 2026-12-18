@@ -9,6 +9,7 @@ from homeassistant import config_entries
 from homeassistant.const import CONF_HOST, CONF_PORT, CONF_SCAN_INTERVAL
 from homeassistant.core import HomeAssistant
 from homeassistant.data_entry_flow import FlowResultType
+from homeassistant.helpers.selector import TextSelector, TextSelectorType
 from pytest_homeassistant_custom_component.common import MockConfigEntry
 
 from custom_components.triplesolar.cloud import CloudAuthError, CloudHeatPump, CloudRejectedError
@@ -37,6 +38,13 @@ async def start(hass: HomeAssistant, option: str):
     result = await hass.config_entries.flow.async_init(DOMAIN, context={"source": config_entries.SOURCE_USER})
     assert result["type"] is FlowResultType.MENU
     return await hass.config_entries.flow.async_configure(result["flow_id"], {"next_step_id": option})
+
+
+def assert_text_field(result, key: str, field_type: TextSelectorType) -> None:
+    """Feld ist ein TextSelector des erwarteten Typs (Passwort verdeckt, E-Mail als E-Mail)."""
+    selector = result["data_schema"].schema[key]
+    assert isinstance(selector, TextSelector)
+    assert selector.config["type"] == field_type
 
 
 async def finish_progress(hass: HomeAssistant, result):
@@ -203,6 +211,8 @@ async def test_cloud_flow_single_pump(hass: HomeAssistant) -> None:
         patch("custom_components.triplesolar.async_setup_entry", AsyncMock(return_value=True)),
     ):
         result = await start(hass, CONNECTION_CLOUD)
+        assert_text_field(result, "email", TextSelectorType.EMAIL)
+        assert_text_field(result, "password", TextSelectorType.PASSWORD)
         result = await hass.config_entries.flow.async_configure(
             result["flow_id"], {"email": "a@b.de", "password": "x"}
         )
@@ -293,6 +303,7 @@ async def test_reauth(hass: HomeAssistant) -> None:
     ):
         result = await entry.start_reauth_flow(hass)
         assert result["step_id"] == "reauth_confirm"
+        assert_text_field(result, "password", TextSelectorType.PASSWORD)
         result = await hass.config_entries.flow.async_configure(result["flow_id"], {"password": "neu"})
     assert result["type"] is FlowResultType.ABORT
     assert result["reason"] == "reauth_successful"

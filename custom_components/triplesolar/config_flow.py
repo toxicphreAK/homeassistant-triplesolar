@@ -20,6 +20,9 @@ from homeassistant.helpers.selector import (
     SelectSelector,
     SelectSelectorConfig,
     SelectSelectorMode,
+    TextSelector,
+    TextSelectorConfig,
+    TextSelectorType,
 )
 
 from .cloud import (
@@ -70,6 +73,11 @@ _LOGGER = logging.getLogger(__name__)
 
 MODULES_SELECTOR = SelectSelector(
     SelectSelectorConfig(options=["1", "2"], mode=SelectSelectorMode.LIST, translation_key="modules")
+)
+# Cloud-Anmeldung: Kennwort verdeckt statt im Klartext, Browser darf Zugangsdaten ausfüllen.
+_EMAIL_SELECTOR = TextSelector(TextSelectorConfig(type=TextSelectorType.EMAIL, autocomplete="username"))
+_PASSWORD_SELECTOR = TextSelector(
+    TextSelectorConfig(type=TextSelectorType.PASSWORD, autocomplete="current-password")
 )
 
 
@@ -299,7 +307,9 @@ class TripleSolarConfigFlow(ConfigFlow, domain=DOMAIN):
                     return await self.async_step_cloud_select()
         return self.async_show_form(
             step_id=CONNECTION_CLOUD,
-            data_schema=vol.Schema({vol.Required(CONF_EMAIL): str, vol.Required(CONF_PASSWORD): str}),
+            data_schema=vol.Schema(
+                {vol.Required(CONF_EMAIL): _EMAIL_SELECTOR, vol.Required(CONF_PASSWORD): _PASSWORD_SELECTOR}
+            ),
             errors=errors,
         )
 
@@ -353,7 +363,7 @@ class TripleSolarConfigFlow(ConfigFlow, domain=DOMAIN):
                 )
         return self.async_show_form(
             step_id="reauth_confirm",
-            data_schema=vol.Schema({vol.Required(CONF_PASSWORD): str}),
+            data_schema=vol.Schema({vol.Required(CONF_PASSWORD): _PASSWORD_SELECTOR}),
             description_placeholders={"email": entry.data[CONF_EMAIL]},
             errors=errors,
         )

@@ -481,6 +481,72 @@ async def test_device_failure_everywhere_loads_and_retries(
     assert caplog.text.count(DEVICE_FAILURE_WARNING) == 1
 
 
+DEVICE_FAILURE = "meldet einen Gerätefehler (Modbus-Exception 4), es wird alle 10 min erneut gelesen"
+MISSING_ACCESSORY = "vermutlich fehlt der zugehörige Fühler bzw. das Zubehör"
+
+
+def device_failure_records(caplog: pytest.LogCaptureFixture) -> list[tuple[int, str]]:
+    return [(r.levelno, r.getMessage()) for r in caplog.records if DEVICE_FAILURE in r.getMessage()]
+
+
+async def test_device_failure_on_optional_register_is_only_info(
+    hass: HomeAssistant, server: FakeModbusServer, clock: Mock, caplog: pytest.LogCaptureFixture
+) -> None:
+    """Exception 4 auf 0x120 ohne Raumfühler (#3): eine Info mit Hinweis auf Zubehör, keine Warnung."""
+    server.device_failures.add(0x120)
+    entry = await setup_modbus(hass, server)
+    coordinator = entry.runtime_data
+    room = eid(hass, "sensor", "room_temp")
+    assert coordinator.unsupported == set()  # vorübergehend, nicht ausgelassen
+    assert hass.states.get(room).state == STATE_UNAVAILABLE
+    assert device_failure_records(caplog) == [
+        (
+            logging.INFO,
+            "Register room_temp (0x0120) meldet einen Gerätefehler (Modbus-Exception 4), "
+            "es wird alle 10 min erneut gelesen. Das Register ist optional: vermutlich fehlt "
+            "der zugehörige Fühler bzw. das Zubehör, oder die Funktion (etwa Kühlen) ist nicht aktiv",
+        )
+    ]
+    assert not [
+        r for r in caplog.records if r.name.startswith("custom_components") and r.levelno >= logging.WARNING
+    ]
+
+    # Nach der Pause erneut gelesen: antwortet es wieder, ist die Entität verfügbar.
+    server.device_failures.clear()
+    clock.monotonic.return_value += DEVICE_FAILURE_RETRY_S
+    await coordinator.async_refresh()
+    assert hass.states.get(room).state == "21.1"
+    assert len(device_failure_records(caplog)) == 1
+
+
+async def test_device_failure_on_required_register_still_warns(
+    hass: HomeAssistant, server: FakeModbusServer, caplog: pytest.LogCaptureFixture
+) -> None:
+    """Exception 4 auf 0x45 (Heizen, nicht optional): Warnung ohne Hinweis auf Zubehör."""
+    server.device_failures.add(0x45)
+    entry = await setup_modbus(hass, server)
+    assert hass.states.get(eid(hass, "sensor", "sh_supply_temp")).state == STATE_UNAVAILABLE
+    assert entry.runtime_data.last_update_success
+    assert device_failure_records(caplog) == [
+        (
+            logging.WARNING,
+            "Register sh_supply_temp (0x0045) meldet einen Gerätefehler (Modbus-Exception 4), "
+            "es wird alle 10 min erneut gelesen",
+        )
+    ]
+
+
+async def test_device_failure_everywhere_reports_no_register_at_any_level(
+    hass: HomeAssistant, server: FakeModbusServer, caplog: pytest.LogCaptureFixture
+) -> None:
+    """Gesamtausfall: nur UpdateFailed, weder Warnung noch Info je (optionalem) Register."""
+    server.device_failures.update(server.input, server.holding)
+    entry = await setup_modbus(hass, server)
+    assert isinstance(entry.runtime_data.last_exception, UpdateFailed)
+    assert device_failure_records(caplog) == []
+    assert MISSING_ACCESSORY not in caplog.text
+
+
 FIRST_FETCH_FAILED = "Erster Abruf der Wärmepumpe fehlgeschlagen"
 ANSWERS_AGAIN = "Die Wärmepumpe antwortet wieder"
 

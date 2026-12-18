@@ -110,6 +110,9 @@ class Register:
     bei denen die Firmware ein fehlendes Register mit 0xFFFF meldet statt
     mit Exception 2 — nur dort, wo 65535 physikalisch unmöglich ist; bei
     int16-Werten und Enums ist 0xFFFF = -1 ein gültiger Zustand.
+    ``optional`` markiert Register, die nur mit zugehörigem Fühler bzw.
+    Zubehör oder aktiver Funktion (Kühlen) einen Wert haben; fehlt das,
+    antwortet die Anlage dort mit Exception 4 (#3).
     """
 
     key: str
@@ -121,6 +124,7 @@ class Register:
     minimum: float | None = None
     maximum: float | None = None
     ffff_unsupported: bool = False
+    optional: bool = False
 
     @property
     def writable(self) -> bool:
@@ -226,24 +230,25 @@ def _space_heating() -> list[Register]:
 
 
 def _space_cooling() -> list[Register]:
+    # Ohne aktive Kühlung antwortet etwa 0x66 mit Exception 4 (#3).
     return [
-        Register("sc_status", 0x60, IN, enum=CircuitStatus),
-        Register("sc_demand", 0x61, IN),
-        Register("sc_modulation", 0x62, IN, scale=10),
-        Register("sc_supply_temp", 0x65, IN, scale=10),
-        Register("sc_supply_setpoint", 0x66, IN, scale=10),
-        Register("sc_modulation_setpoint", 0x69, IN, scale=10),
+        Register("sc_status", 0x60, IN, enum=CircuitStatus, optional=True),
+        Register("sc_demand", 0x61, IN, optional=True),
+        Register("sc_modulation", 0x62, IN, scale=10, optional=True),
+        Register("sc_supply_temp", 0x65, IN, scale=10, optional=True),
+        Register("sc_supply_setpoint", 0x66, IN, scale=10, optional=True),
+        Register("sc_modulation_setpoint", 0x69, IN, scale=10, optional=True),
     ]
 
 
 def _space_conditioning_input() -> list[Register]:
-    # Alle „optional": ohne Raumfühler/Thermostat steht hier kein Messwert.
+    # Alle „optional": ohne den zugehörigen Fühler bzw. Thermostat steht hier kein Messwert.
     return [
-        Register("room_temp", 0x120, IN, scale=10),
-        Register("ambient_temp", 0x121, IN, scale=10),
-        Register("relative_humidity", 0x122, IN, scale=10),
-        Register("room_setpoint", 0x123, IN, scale=10),
-        Register("input_modulation", 0x124, IN, scale=10),
+        Register("room_temp", 0x120, IN, scale=10, optional=True),
+        Register("ambient_temp", 0x121, IN, scale=10, optional=True),
+        Register("relative_humidity", 0x122, IN, scale=10, optional=True),
+        Register("room_setpoint", 0x123, IN, scale=10, optional=True),
+        Register("input_modulation", 0x124, IN, scale=10, optional=True),
     ]
 
 

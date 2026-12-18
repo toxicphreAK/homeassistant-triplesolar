@@ -62,6 +62,12 @@ SERVER_DEVICE_FAILURE = 4
 # Ergebnis; dazwischen wird der Rest seines Blocks in Teilblöcken gelesen.
 DEVICE_FAILURE_RETRY_S = 600
 
+# Zusatz zur Meldung bei Exception 4 auf einem ``Register.optional``.
+OPTIONAL_REGISTER_HINT = (
+    ". Das Register ist optional: vermutlich fehlt der zugehörige Fühler bzw. das Zubehör, "
+    "oder die Funktion (etwa Kühlen) ist nicht aktiv"
+)
+
 # Ergebnis des letzten Lesezugriffs je Block (Diagnosedaten, Blockbericht).
 # Antwortet die Anlage mit einer Exception, steht dort „Exception <Code>".
 BLOCK_OK = "ok"
@@ -364,17 +370,24 @@ class ModbusCoordinator(DataUpdateCoordinator[dict[str, Any]]):
         return self.device_failures.pop(key, None) is not None
 
     def _warn_new_device_failures(self, failing_before: set[str]) -> None:
-        """Nur beim Übergang warnen, nicht in jedem Abruf, solange es scheitert."""
+        """Nur beim Übergang melden, nicht in jedem Abruf, solange es scheitert.
+
+        Ein optionales Register scheitert meist an fehlendem Fühler/Zubehör oder
+        inaktiver Funktion: dafür nur eine Info mit diesem Hinweis statt einer Warnung.
+        """
         for key in self.device_failures:
             if key in failing_before:
                 continue
             reg = self.registers[key]
-            _LOGGER.warning(
+            level, hint = (logging.INFO, OPTIONAL_REGISTER_HINT) if reg.optional else (logging.WARNING, "")
+            _LOGGER.log(
+                level,
                 "Register %s (0x%04X) meldet einen Gerätefehler (Modbus-Exception 4), "
-                "es wird alle %d min erneut gelesen",
+                "es wird alle %d min erneut gelesen%s",
                 reg.key,
                 reg.address,
                 DEVICE_FAILURE_RETRY_S // 60,
+                hint,
             )
 
     def block_report(self) -> list[dict[str, Any]]:

@@ -165,12 +165,18 @@ ob ein Register fehlt.
   (Fehler auf 0x120 und 0x122: 0x121 und 0x123–0x124); lehnt die Anlage einen Teilblock ab,
   wird er registerweise nachgelesen. Antwortet das Register nach der Pause wieder, ist die
   Entität wieder verfügbar und der Block wird wieder als Ganzes gelesen. Beim Übergang in den
-  Fehler warnt das Log einmal mit Registerschlüssel und Adresse („… wird alle 10 min erneut
-  gelesen"). Scheitern in einem Abruf **alle** tatsächlich gelesenen Register mit Exception 4
-  (nicht unterstützte mit Exception 2 und pausierte zählen nicht mit), ist der Abruf
-  fehlgeschlagen (die Entitäten sind nicht verfügbar, der nächste Versuch folgt im
-  Abfrageintervall); dann warnt nur diese eine Fehlermeldung, nicht jedes Register, auch nicht
-  bei jedem Neuversuch. Erst während des Ausfalls gescheiterte Register werden nicht pausiert,
+  Fehler meldet das Log das einmal mit Registerschlüssel und Adresse („… wird alle 10 min
+  erneut gelesen"): als **Warnung**, außer bei den optionalen Registern (`optional` in
+  `registers.py`: Kühlen 0x60–0x62, 0x65, 0x66, 0x69 und Eingänge Raumregelung 0x120–0x124).
+  Die haben nur mit dem zugehörigen Fühler bzw. Zubehör oder bei aktiver Kühlung einen Wert,
+  Exception 4 dort heißt vermutlich, dass der Fühler bzw. das Zubehör fehlt oder die Funktion
+  nicht aktiv ist (#3) — dafür nur eine **Info** mit diesem Hinweis, ohne einen bestimmten
+  Fühler zu nennen (0x121 lieferte in #3 auch ohne Raumfühler/Thermostat einen Wert). Pausiert und wiederholt werden sie trotzdem wie jedes andere Register, denn ob ein
+  angeschlossener Fühler die Exception beseitigt, ist nicht belegt. Scheitern in einem Abruf
+  **alle** tatsächlich gelesenen Register mit Exception 4 (nicht unterstützte mit Exception 2
+  und pausierte zählen nicht mit), ist der Abruf fehlgeschlagen (die Entitäten sind nicht
+  verfügbar, der nächste Versuch folgt im Abfrageintervall); dann warnt nur diese eine
+  Fehlermeldung, keine Warnung oder Info je Register, auch nicht bei jedem Neuversuch. Erst während des Ausfalls gescheiterte Register werden nicht pausiert,
   sondern im nächsten Abruf wieder gelesen. Ein Register, das schon vor dem Ausfall scheiterte
   und danach weiter scheitert, wird nicht erneut gemeldet. Jede Exception-Meldung nennt
   Startadresse und Anzahl des Lesezugriffs.
@@ -216,7 +222,7 @@ lädt die Integration nur lesende Plattformen (`MODBUS_WRITE_PLATFORMS` in `__in
 |---|---|---|
 | 1 | **Unit-ID** bei TCP/TLS — die Doku nennt nur die RTU-Adresse 43 | 1 (wie das Hersteller-Demo, pymodbus-Standard); in den Optionen änderbar |
 | 2 | **Einheit der Verdichterfrequenz** (0x422) | Hz |
-| 3 | Was steht in den **„optional"**-Registern 0x120–0x124 ohne Fühler? **Teilweise beantwortet** (Log aus #3, Firmware 2026.11.05.0, Modbus TLS): einzeln gelesen antworten 0x120 (Raumtemperatur), 0x122 (rel. Feuchte), 0x123 (Raum-Soll) und 0x124 (Modulation) mit **Exception 4**, 0x121 (Außentemperatur) liefert einen Wert. Auch 0x66 (Kühlen, Vorlauf-Soll) antwortet ohne aktive Kühlung mit Exception 4. Offen: ob ein angeschlossener Fühler die Exception beseitigt, und welche 3 weiteren Register scheitern (das Log nennt 8 Register mit Exception 4, Home Assistant zeigt nur die letzten 5). | Register mit Exception 4 werden nicht ausgelassen, sondern weiter gelesen; die Entität ist so lange „nicht verfügbar" (siehe „Wie die Integration die Tabelle liest"). Feuchte, Raum-Soll, Modulation standardmäßig deaktiviert |
+| 3 | Was steht in den **„optional"**-Registern 0x120–0x124 ohne Fühler? **Teilweise beantwortet** (Log aus #3, Firmware 2026.11.05.0, Modbus TLS): einzeln gelesen antworten 0x120 (Raumtemperatur), 0x122 (rel. Feuchte), 0x123 (Raum-Soll) und 0x124 (Modulation) mit **Exception 4**, 0x121 (Außentemperatur) liefert einen Wert. Auch 0x66 (Kühlen, Vorlauf-Soll) antwortet ohne aktive Kühlung mit Exception 4. Offen: ob ein angeschlossener Fühler die Exception beseitigt, und welche 3 weiteren Register scheitern (das Log nennt 8 Register mit Exception 4, Home Assistant zeigt nur die letzten 5). | Register mit Exception 4 werden nicht ausgelassen, sondern weiter gelesen; die Entität ist so lange „nicht verfügbar" (siehe „Wie die Integration die Tabelle liest"). Bei den optionalen Registern (Kühlen, Raumregelung) meldet das Log das nur als Info mit Hinweis auf fehlenden Fühler bzw. fehlendes Zubehör. Feuchte, Raum-Soll, Modulation standardmäßig deaktiviert |
 | 4 | **Format der Meldungscodes** 0x1–0x14 | roh als Zahl, 0 = kein Eintrag |
 | 5 | ~~Wirken **0xB101–0xB103** nur mit Steuerungstyp „Modbus-Steuerung"? Insbesondere: begrenzt das **Leistungsbudget** auch bei Heizkurve/OpenTherm?~~ **Beantwortet** (Kennisbank, 12/2026): 0xB101/0xB102 nur im Steuerungstyp Modbus, 0xB103 immer — siehe „Direkte Modbus-Steuerung" | Entitäten standardmäßig deaktiviert |
 | 6 | Überlebt ein geschriebenes Profil einen **Zeitplanwechsel** in myTripleSolar? (Zeitpläne schalten Profile) | Automationen sollten Zeitpläne in myTripleSolar abschalten oder das Profil zyklisch setzen |

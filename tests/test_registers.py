@@ -136,6 +136,12 @@ def test_ffff_means_unsupported_only_where_flagged() -> None:
     assert not regs["rated_power"].reports_unsupported(0xFFFF)
 
 
+def test_optional_registers_are_cooling_and_room_control() -> None:
+    """Nur mit Zubehör bzw. aktiver Kühlung belegt (#3): Exception 4 ist dort kein Defekt."""
+    optional = {r.address for r in all_registers(2) if r.optional}
+    assert optional == {0x60, 0x61, 0x62, 0x65, 0x66, 0x69, *range(0x120, 0x125)}
+
+
 def test_encode_ranges() -> None:
     regs = registers_by_key()
     assert regs["dhw_normal_setpoint"].encode(50) == 500

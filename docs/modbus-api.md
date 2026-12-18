@@ -153,30 +153,40 @@ ob ein Register fehlt.
 - **Exception 2 auf einen Block** (ältere Firmware, fehlendes Zubehör, oder kein Register des
   Blocks implementiert): jedes Register des Blocks wird einzeln nachgelesen. Antwortet ein
   einzelnes Register mit Exception 2, wird es ausgelassen und die Entität ist „nicht
-  verfügbar"; der Block wird danach registerweise gelesen.
+  verfügbar"; der Rest des Blocks wird danach in lückenlosen Teilblöcken gelesen (fehlt etwa
+  0x122, dann 0x120–0x121 und 0x123–0x124).
 - **Exception 4 („Server Device Failure") auf einen Block**: ebenfalls registerweise
-  nachlesen. Ein einzelnes Register mit Exception 4 ist in diesem Abruf „nicht verfügbar", wird
-  aber **nicht** dauerhaft ausgelassen, weil undokumentiert ist, ob die Anlage damit ein
-  fehlendes Register oder einen vorübergehenden Gerätefehler meint: es wird in jedem Abruf
-  erneut einzeln gelesen. Solange ein Register des Blocks scheitert, wird der Block direkt
-  registerweise gelesen; antworten wieder alle, wieder als Block. Beim Übergang in den Fehler
-  warnt das Log einmal mit Registerschlüssel und Adresse. Scheitern in einem Abruf **alle**
-  Register mit Exception 4 (nicht unterstützte mit Exception 2 zählen nicht mit), ist der
-  Abruf fehlgeschlagen (die Entitäten sind nicht verfügbar, der nächste Versuch folgt im
+  nachlesen. Ein einzelnes Register mit Exception 4 ist „nicht verfügbar", wird aber **nicht**
+  dauerhaft ausgelassen, weil undokumentiert ist, ob die Anlage damit ein fehlendes Register
+  oder einen vorübergehenden Gerätefehler meint: es wird **alle 10 min** erneut einzeln
+  gelesen (fest, `DEVICE_FAILURE_RETRY_S`), dazwischen gar nicht — bei dauerhaft fehlendem
+  Zubehör (#3: 0x120–0x124) änderte ein Zugriff in jedem Abruf nichts am Ergebnis. Solange ein
+  Register des Blocks scheitert, wird der Rest des Blocks in lückenlosen Teilblöcken gelesen
+  (Fehler auf 0x120 und 0x122: 0x121 und 0x123–0x124); lehnt die Anlage einen Teilblock ab,
+  wird er registerweise nachgelesen. Antwortet das Register nach der Pause wieder, ist die
+  Entität wieder verfügbar und der Block wird wieder als Ganzes gelesen. Beim Übergang in den
+  Fehler warnt das Log einmal mit Registerschlüssel und Adresse („… wird alle 10 min erneut
+  gelesen"). Scheitern in einem Abruf **alle** tatsächlich gelesenen Register mit Exception 4
+  (nicht unterstützte mit Exception 2 und pausierte zählen nicht mit), ist der Abruf
+  fehlgeschlagen (die Entitäten sind nicht verfügbar, der nächste Versuch folgt im
   Abfrageintervall); dann warnt nur diese eine Fehlermeldung, nicht jedes Register, auch nicht
-  bei jedem Neuversuch. Ein Register, das schon vor dem Ausfall scheiterte und danach weiter
-  scheitert, wird nicht erneut gemeldet. Jede Exception-Meldung nennt Startadresse und Anzahl
-  des Lesezugriffs.
+  bei jedem Neuversuch. Erst während des Ausfalls gescheiterte Register werden nicht pausiert,
+  sondern im nächsten Abruf wieder gelesen. Ein Register, das schon vor dem Ausfall scheiterte
+  und danach weiter scheitert, wird nicht erneut gemeldet. Jede Exception-Meldung nennt
+  Startadresse und Anzahl des Lesezugriffs.
 - **Scheitert schon der erste Abruf** (keine Verbindung oder jede Anfrage mit Exception),
   lädt der Eintrag trotzdem: die Entitäten sind „nicht verfügbar", der Abruf wird im
   Abfrageintervall wiederholt, und die Diagnosedaten lassen sich herunterladen (das bietet
   Home Assistant nur für geladene Einträge an). Sie enthalten den letzten Fehlertext, den
   Zeitpunkt des letzten erfolgreichen Abrufs und je Leseblock Typ, Startadresse, Anzahl und
   Ergebnis des letzten Versuchs: `ok`, `Exception <Code>`, `Verbindungsfehler`,
-  `registerweise` (ein Register des Blocks fehlt oder scheitert gerade), `ausgelassen` (kein
-  Register des Blocks unterstützt) oder `nicht gelesen` (Abruf vorher abgebrochen). Denselben
-  Blockbericht schreibt das Log einmal als Warnung; antwortet die Anlage später, meldet es das
-  einmal als Info.
+  `in Teilblöcken` (ein Register des Blocks fehlt oder scheitert gerade, der Rest wurde in
+  lückenlosen Teilblöcken gelesen), `registerweise` (ebenso, aber ein Teilblock wurde abgelehnt
+  und einzeln nachgelesen, oder außer fälligen Wiederholungen nach Exception 4 war nichts zu
+  lesen, die einzeln gelesen wurden), `pausiert` (jedes noch unterstützte Register des Blocks wartet auf
+  seine Wiederholung nach Exception 4), `ausgelassen` (kein Register des Blocks unterstützt)
+  oder `nicht gelesen` (Abruf vorher abgebrochen). Denselben Blockbericht schreibt das Log
+  einmal als Warnung; antwortet die Anlage später, meldet es das einmal als Info.
 - **0xFFFF als „nicht unterstützt"** wertet die Integration nur bei der Leistungsaufnahme
   0x1A–0x1D aus (`ffff_unsupported` in `registers.py`), weil dort 65535 W physikalisch
   unmöglich ist: das Register wird dann wie bei Exception 2 ausgelassen. Bei allen anderen

@@ -125,6 +125,7 @@ class FakeModbusServer:
         self.block_failures: dict[int, int] = {}
         self.ssl = ssl_context
         self.requests: list[tuple[int, int, int]] = []  # (unit, function, address)
+        self.reads: list[tuple[int, int, int]] = []  # Lesezugriffe: (function, address, count)
         self.writes: list[tuple[int, int]] = []
         self.connections = 0
         # Gelöscht: Anfragen kommen an, die Antwort bleibt aus — eine Anlage,
@@ -171,6 +172,7 @@ class FakeModbusServer:
         address, value = struct.unpack(">HH", pdu[1:5])
         self.requests.append((unit, function, address))
         if function in (3, 4):
+            self.reads.append((function, address, value))
             table = self.input if function == 4 else self.holding
             addrs = range(address, address + value)
             rejected_from = self.block_failures.get(address)

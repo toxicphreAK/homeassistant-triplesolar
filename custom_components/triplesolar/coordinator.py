@@ -53,16 +53,26 @@ ILLEGAL_DATA_ADDRESS = 2
 
 # Modbus-Exception 4: Gerätefehler. Ob die Anlage damit ein fehlendes
 # Register oder einen vorübergehenden Fehler meint, ist undokumentiert;
-# das Register wird deshalb nicht ausgelassen, sondern in jedem Abruf
-# erneut einzeln gelesen, bis es wieder antwortet.
+# das Register wird deshalb nicht ausgelassen, sondern alle
+# ``DEVICE_FAILURE_RETRY_S`` erneut einzeln gelesen, bis es wieder antwortet.
 SERVER_DEVICE_FAILURE = 4
+
+# Pause eines Registers mit Exception 4 bis zum nächsten Einzelzugriff. Bei
+# dauerhaft fehlendem Zubehör änderte ein Zugriff in jedem Abruf nichts am
+# Ergebnis; dazwischen wird der Rest seines Blocks in Teilblöcken gelesen.
+DEVICE_FAILURE_RETRY_S = 600
 
 # Ergebnis des letzten Lesezugriffs je Block (Diagnosedaten, Blockbericht).
 # Antwortet die Anlage mit einer Exception, steht dort „Exception <Code>".
 BLOCK_OK = "ok"
-# Ein Register des Blocks fehlt oder scheitert gerade: einzeln gelesen, die
-# Ergebnisse je Register stehen in ``unsupported`` und ``device_failures``.
+# Ein Register des Blocks fehlt oder scheitert gerade: der Rest wird in
+# lückenlosen Teilblöcken gelesen, die Ergebnisse je Register stehen in
+# ``unsupported`` und ``device_failures``.
+BLOCK_SUB_BLOCKS = "in Teilblöcken"
+# Wie eben, aber ein Teilblock wurde mit Exception 2 oder 4 abgelehnt und
+# einzeln nachgelesen — oder es gab nur fällige Wiederholungen einzeln zu lesen.
 BLOCK_PER_REGISTER = "registerweise"
+BLOCK_PAUSED = "pausiert"  # jedes noch unterstützte Register wartet auf seine Wiederholung
 BLOCK_SKIPPED = "ausgelassen"  # kein Register des Blocks wird unterstützt
 BLOCK_NOT_READ = "nicht gelesen"  # der Abruf brach vorher ab
 BLOCK_CONNECTION_ERROR = "Verbindungsfehler"
@@ -137,8 +147,11 @@ class ModbusCoordinator(DataUpdateCoordinator[dict[str, Any]]):
         self.registers: dict[str, Register] = registers_by_key(self.modules)
         self.unsupported: set[str] = set()
         # Register, die zuletzt mit Exception 4 geantwortet haben, mit der
-        # Antwort; ihr Block wird registerweise gelesen, bis alle antworten.
+        # Antwort; ihr Block wird in Teilblöcken gelesen, bis alle antworten.
         self.device_failures: dict[str, ModbusExceptionResponse] = {}
+        # Je Register aus ``device_failures``: ab wann (``time.monotonic()``)
+        # es erneut gelesen wird.
+        self._retry_at: dict[str, float] = {}
         self._blocks: list[ReadBlock] = plan_reads(list(self.registers.values()))
         # Diagnose: Ergebnis je Block im letzten Abruf, letzter gelungener Abruf.
         self.block_results: dict[ReadBlock, str] = {}
@@ -181,10 +194,12 @@ class ModbusCoordinator(DataUpdateCoordinator[dict[str, Any]]):
 
     async def _async_read_registers(self) -> dict[str, Any]:
         failing_before = set(self.device_failures)
+        now = time.monotonic()
+        paused = {key for key, retry_at in self._retry_at.items() if now < retry_at}
         data: dict[str, Any] = {}
         try:
             for block in self._blocks:
-                data.update(await self._read_block(block))
+                data.update(await self._read_block(block, paused))
         except ModbusError as exc:
             self._warn_new_device_failures(failing_before)
             if not isinstance(exc, ModbusExceptionResponse):
@@ -193,8 +208,9 @@ class ModbusCoordinator(DataUpdateCoordinator[dict[str, Any]]):
                 await self._async_rediscover()
             raise UpdateFailed(str(exc)) from exc
         # Exception 2 zählt nicht als Antwort: ein nicht unterstütztes Register
-        # liefert auch bei funktionierender Anlage keinen Wert.
-        answered = data.keys() - self.unsupported
+        # liefert auch bei funktionierender Anlage keinen Wert. Ein pausiertes
+        # wurde gar nicht gelesen.
+        answered = data.keys() - self.unsupported - paused
         if answered and answered <= self.device_failures.keys():
             # Kein einziges Register lesbar: ein Ausfall, kein Teilausfall.
             # Die Meldung von UpdateFailed (und der Blockbericht) genügt;
@@ -202,10 +218,9 @@ class ModbusCoordinator(DataUpdateCoordinator[dict[str, Any]]):
             # nur Register, die schon vor dem Ausfall scheiterten und gewarnt
             # sind; erst während des Ausfalls gescheiterte warnen, falls sie
             # danach weiter scheitern.
-            exc = next(iter(self.device_failures.values()))
-            self.device_failures = {
-                key: failure for key, failure in self.device_failures.items() if key in failing_before
-            }
+            exc = next(failure for key, failure in self.device_failures.items() if key in answered)
+            for key in self.device_failures.keys() - failing_before:
+                self._forget_device_failure(key)
             raise UpdateFailed(f"Alle Register melden einen Gerätefehler, z. B. {exc}") from exc
         self._warn_new_device_failures(failing_before)
         return data
@@ -252,36 +267,63 @@ class ModbusCoordinator(DataUpdateCoordinator[dict[str, Any]]):
             entry, data={**entry.data, CONF_HOST: found.address, CONF_PORT: found.port}
         )
 
-    async def _read_block(self, block: ReadBlock) -> dict[str, Any]:
+    async def _read_block(self, block: ReadBlock, paused: set[str]) -> dict[str, Any]:
         """Block lesen und das Ergebnis in ``block_results`` festhalten."""
         try:
-            return await self._read_block_values(block)
+            return await self._read_block_values(block, paused)
         except ModbusError as exc:
             self.block_results[block] = block_failure(exc)
             raise
 
-    async def _read_block_values(self, block: ReadBlock) -> dict[str, Any]:
+    async def _read_block_values(self, block: ReadBlock, paused: set[str]) -> dict[str, Any]:
         keys = [k for k in block.keys if k not in self.unsupported]
         if not keys:
             self.block_results[block] = BLOCK_SKIPPED
             return {}
-        if len(keys) != len(block.keys) or not self.device_failures.keys().isdisjoint(keys):
-            # Ein Register des Blocks ist bekannt unbekannt oder scheitert
-            # gerade → einzeln lesen, der Blockzugriff schlüge sicher fehl.
-            self.block_results[block] = BLOCK_PER_REGISTER
-            return await self._read_each(keys)
+        if len(keys) == len(block.keys) and self.device_failures.keys().isdisjoint(keys):
+            values, rejected = await self._read_run(block)
+            self.block_results[block] = BLOCK_OK if rejected is None else block_failure(rejected)
+            return values
+        # Ein Register des Blocks ist bekannt unbekannt oder scheitert gerade:
+        # der Blockzugriff schlüge sicher fehl, also nur um diese herum lesen.
+        return await self._read_around_failures(block, keys, paused)
+
+    async def _read_around_failures(
+        self, block: ReadBlock, keys: list[str], paused: set[str]
+    ) -> dict[str, Any]:
+        """Gesunde Register in lückenlosen Teilblöcken, fällige Wiederholungen einzeln lesen."""
+        healthy = [self.registers[k] for k in keys if k not in self.device_failures]
+        due = [k for k in keys if k in self.device_failures and k not in paused]
+        if healthy:
+            self.block_results[block] = BLOCK_SUB_BLOCKS
+        else:
+            self.block_results[block] = BLOCK_PER_REGISTER if due else BLOCK_PAUSED
+        result: dict[str, Any] = dict.fromkeys((k for k in keys if k in paused), None)
+        for run in plan_reads(healthy):
+            values, rejected = await self._read_run(run)
+            if rejected is not None:
+                self.block_results[block] = BLOCK_PER_REGISTER
+            result.update(values)
+        result.update(await self._read_each(due))
+        return result
+
+    async def _read_run(self, run: ReadBlock) -> tuple[dict[str, Any], ModbusExceptionResponse | None]:
+        """Lückenlosen Lauf in einem Zugriff lesen.
+
+        Lehnt die Anlage ihn mit Exception 2 oder 4 ab, wird er registerweise
+        nachgelesen; die Ablehnung kommt dann mit zurück.
+        """
         try:
-            raw = await self._read(block.type, block.address, block.count)
+            raw = await self._read(run.type, run.address, run.count)
         except ModbusExceptionResponse as exc:
             if exc.code not in (ILLEGAL_DATA_ADDRESS, SERVER_DEVICE_FAILURE):
                 raise
-            self.block_results[block] = block_failure(exc)
-            _LOGGER.debug("%s, Block wird registerweise nachgelesen", exc)
-            return await self._read_each(keys)
-        self.block_results[block] = BLOCK_OK
-        return {
-            key: self._decode(self.registers[key], value) for key, value in zip(block.keys, raw, strict=True)
+            _LOGGER.debug("%s, wird registerweise nachgelesen", exc)
+            return await self._read_each(list(run.keys)), exc
+        values = {
+            key: self._decode(self.registers[key], value) for key, value in zip(run.keys, raw, strict=True)
         }
+        return values, None
 
     async def _read_each(self, keys: list[str]) -> dict[str, Any]:
         result: dict[str, Any] = {}
@@ -297,6 +339,7 @@ class ModbusCoordinator(DataUpdateCoordinator[dict[str, Any]]):
                 self._mark_unsupported(reg)
             elif exc.code == SERVER_DEVICE_FAILURE:
                 self.device_failures[reg.key] = exc
+                self._retry_at[reg.key] = time.monotonic() + DEVICE_FAILURE_RETRY_S
             else:
                 raise
             return {reg.key: None}
@@ -313,7 +356,12 @@ class ModbusCoordinator(DataUpdateCoordinator[dict[str, Any]]):
     def _mark_unsupported(self, reg: Register) -> None:
         _LOGGER.info("Register %s (0x%04X) wird von der Anlage nicht unterstützt", reg.key, reg.address)
         self.unsupported.add(reg.key)
-        self.device_failures.pop(reg.key, None)
+        self._forget_device_failure(reg.key)
+
+    def _forget_device_failure(self, key: str) -> bool:
+        """Gerätefehler samt Wiederholungszeit vergessen; ``True``, wenn einer bestand."""
+        self._retry_at.pop(key, None)
+        return self.device_failures.pop(key, None) is not None
 
     def _warn_new_device_failures(self, failing_before: set[str]) -> None:
         """Nur beim Übergang warnen, nicht in jedem Abruf, solange es scheitert."""
@@ -323,9 +371,10 @@ class ModbusCoordinator(DataUpdateCoordinator[dict[str, Any]]):
             reg = self.registers[key]
             _LOGGER.warning(
                 "Register %s (0x%04X) meldet einen Gerätefehler (Modbus-Exception 4), "
-                "es wird in jedem Abruf erneut gelesen",
+                "es wird alle %d min erneut gelesen",
                 reg.key,
                 reg.address,
+                DEVICE_FAILURE_RETRY_S // 60,
             )
 
     def block_report(self) -> list[dict[str, Any]]:
@@ -354,7 +403,7 @@ class ModbusCoordinator(DataUpdateCoordinator[dict[str, Any]]):
         )
 
     def _clear_device_failure(self, reg: Register) -> None:
-        if self.device_failures.pop(reg.key, None) is not None:
+        if self._forget_device_failure(reg.key):
             _LOGGER.info("Register %s (0x%04X) antwortet wieder", reg.key, reg.address)
 
     async def _read(self, reg_type: RegisterType, address: int, count: int) -> list[int]:

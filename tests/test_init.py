@@ -46,6 +46,7 @@ from custom_components.triplesolar.const import (
     DEFAULT_MODBUS_SCAN_S,
     DOMAIN,
 )
+from custom_components.triplesolar.coordinator import DEVICE_FAILURE_RETRY_S
 from custom_components.triplesolar.diagnostics import async_get_config_entry_diagnostics
 from custom_components.triplesolar.modbus import ModbusClient, ModbusExceptionResponse
 from custom_components.triplesolar.pairing import DiscoveryTimeout
@@ -238,19 +239,56 @@ async def test_unsupported_register_is_skipped(hass: HomeAssistant, server: Fake
     assert coordinator.unsupported == {"input_modulation"}
     assert hass.states.get(eid(hass, "sensor", "room_temp")).state == "21.1"
 
-    # Zweiter Abruf: das bekannte Loch wird nicht mehr als Block angefragt.
+    # Zweiter Abruf: das bekannte Loch wird nicht mehr angefragt, der Rest
+    # des Blocks in einem Teilblock statt registerweise.
     server.requests.clear()
+    server.reads.clear()
     await coordinator.async_refresh()
     assert (1, 4, 0x124) not in server.requests
+    assert input_reads(server, 0x120, 0x124) == [(4, 0x120, 4)]
+
+
+async def test_unsupported_register_mid_block_splits_it(
+    hass: HomeAssistant, server: FakeModbusServer
+) -> None:
+    """Ein Loch mitten im Block: davor und dahinter je ein Teilblock."""
+    del server.input[0x122]
+    entry = await setup_modbus(hass, server)
+    coordinator = entry.runtime_data
+    assert coordinator.unsupported == {"relative_humidity"}
+
+    server.reads.clear()
+    await coordinator.async_refresh()
+    assert input_reads(server, 0x120, 0x124) == [(4, 0x120, 2), (4, 0x123, 2)]
+    assert hass.states.get(eid(hass, "sensor", "room_temp")).state == "21.1"
+    assert hass.states.get(eid(hass, "sensor", "ambient_temp")).state == "-3.5"
+    block = next(b for b in coordinator.block_report() if b["address"] == "0x0120")
+    assert block["result"] == "in Teilblöcken"
+
+
+def input_reads(server: FakeModbusServer, first: int, last: int) -> list[tuple[int, int, int]]:
+    """Input-Lesezugriffe (function, address, count), die in ``first``–``last`` beginnen."""
+    return [read for read in server.reads if read[0] == 4 and first <= read[1] <= last]
+
+
+@pytest.fixture
+def clock():
+    """Feste Zeit für den Coordinator: Tests stellen ``clock.monotonic.return_value`` weiter.
+
+    Nur den Namen ``time`` im Coordinator ersetzen, nicht time.monotonic global (Event-Loop).
+    """
+    clock = Mock(monotonic=Mock(return_value=1000.0))
+    with patch("custom_components.triplesolar.coordinator.time", clock):
+        yield clock
 
 
 DEVICE_FAILURE_WARNING = "Register ambient_temp (0x0121) meldet einen Gerätefehler"
 
 
-async def test_device_failure_is_read_per_register(
-    hass: HomeAssistant, server: FakeModbusServer, caplog: pytest.LogCaptureFixture
+async def test_device_failure_is_paused_and_retried_after_10_min(
+    hass: HomeAssistant, server: FakeModbusServer, clock: Mock, caplog: pytest.LogCaptureFixture
 ) -> None:
-    """Exception 4 auf 0x121: der Rest des Blocks und alle anderen Blöcke liefern Werte."""
+    """Exception 4 auf 0x121: 10 min Pause, der Rest des Blocks und alle anderen Blöcke liefern Werte."""
     server.device_failures.add(0x121)  # ambient_temp, Block 0x120–0x124
     entry = await setup_modbus(hass, server)
     coordinator = entry.runtime_data
@@ -262,34 +300,84 @@ async def test_device_failure_is_read_per_register(
     assert hass.states.get(eid(hass, "sensor", "room_temp")).state == "21.1"
     assert hass.states.get(eid(hass, "sensor", "dhw_tank_temp")).state == "45.2"
     assert caplog.text.count(DEVICE_FAILURE_WARNING) == 1
+    assert f"{DEVICE_FAILURE_WARNING} (Modbus-Exception 4), es wird alle 10 min erneut gelesen" in caplog.text
 
-    # Scheitert es weiter: direkt registerweise, ohne zweite Warnung.
+    # Nächster Abruf: 0x121 pausiert, der Rest des Blocks in Teilblöcken, ohne zweite Warnung.
     server.requests.clear()
+    server.reads.clear()
     await coordinator.async_refresh()
-    assert server.requests.count((1, 4, 0x120)) == 1  # kein Blockzugriff vorab
-    assert (1, 4, 0x121) in server.requests
-    assert (1, 4, 0x122) in server.requests
+    assert (1, 4, 0x121) not in server.requests
+    assert input_reads(server, 0x120, 0x124) == [(4, 0x120, 1), (4, 0x122, 3)]
     assert coordinator.last_update_success
     assert coordinator.unsupported == set()
     assert hass.states.get(ambient).state == STATE_UNAVAILABLE
+    assert hass.states.get(eid(hass, "sensor", "room_temp")).state == "21.1"
     assert caplog.text.count(DEVICE_FAILURE_WARNING) == 1
 
-    # Antwortet es wieder, hat die Entität wieder einen Wert …
+    # Antwortet es wieder, bleibt es bis zum Ende der Pause trotzdem ungelesen …
     server.device_failures.clear()
+    clock.monotonic.return_value += DEVICE_FAILURE_RETRY_S - 1
+    server.requests.clear()
     await coordinator.async_refresh()
+    assert (1, 4, 0x121) not in server.requests
+    assert hass.states.get(ambient).state == STATE_UNAVAILABLE
+
+    # … danach wird es einzeln gelesen, und die Entität hat wieder einen Wert …
+    clock.monotonic.return_value += 1
+    await coordinator.async_refresh()
+    assert (1, 4, 0x121) in server.requests
     assert hass.states.get(ambient).state == "-3.5"
     assert "Register ambient_temp (0x0121) antwortet wieder" in caplog.text
 
     # … und der Block wird wieder als Ganzes gelesen.
-    server.requests.clear()
+    server.reads.clear()
     await coordinator.async_refresh()
-    assert (1, 4, 0x120) in server.requests
-    assert (1, 4, 0x121) not in server.requests
+    assert input_reads(server, 0x120, 0x124) == [(4, 0x120, 5)]
 
     # Ein erneuter Übergang warnt erneut.
     server.device_failures.add(0x121)
     await coordinator.async_refresh()
     assert caplog.text.count(DEVICE_FAILURE_WARNING) == 2
+
+
+async def test_device_failure_still_failing_after_pause_is_paused_again(
+    hass: HomeAssistant, server: FakeModbusServer, clock: Mock, caplog: pytest.LogCaptureFixture
+) -> None:
+    """Exception 4 auf 0x120 und 0x122: Teilblöcke 0x121 und 0x123–0x124, nie dauerhaft ausgelassen."""
+    server.device_failures.update({0x120, 0x122})
+    entry = await setup_modbus(hass, server)
+    coordinator = entry.runtime_data
+    room = eid(hass, "sensor", "room_temp")  # relative_humidity ist standardmäßig deaktiviert
+    assert set(coordinator.device_failures) == {"room_temp", "relative_humidity"}
+
+    server.reads.clear()
+    await coordinator.async_refresh()
+    assert input_reads(server, 0x120, 0x124) == [(4, 0x121, 1), (4, 0x123, 2)]
+    assert hass.states.get(room).state == STATE_UNAVAILABLE
+    assert coordinator.data["relative_humidity"] is None
+    assert hass.states.get(eid(hass, "sensor", "ambient_temp")).state == "-3.5"
+
+    # Nach der Pause einzeln erneut gelesen; scheitern sie weiter, beginnt die nächste Pause.
+    clock.monotonic.return_value += DEVICE_FAILURE_RETRY_S
+    server.reads.clear()
+    await coordinator.async_refresh()
+    assert sorted(input_reads(server, 0x120, 0x124)) == [
+        (4, 0x120, 1),
+        (4, 0x121, 1),
+        (4, 0x122, 1),
+        (4, 0x123, 2),
+    ]
+    block = next(b for b in coordinator.block_report() if b["address"] == "0x0120")
+    assert block["result"] == "in Teilblöcken"  # Teilblöcke plus fällige Wiederholungen
+    assert coordinator.last_update_success
+    assert coordinator.unsupported == set()
+    assert hass.states.get(room).state == STATE_UNAVAILABLE
+    assert coordinator.data["relative_humidity"] is None
+
+    server.reads.clear()
+    await coordinator.async_refresh()
+    assert input_reads(server, 0x120, 0x124) == [(4, 0x121, 1), (4, 0x123, 2)]
+    assert caplog.text.count("Gerätefehler (Modbus-Exception 4)") == 2
 
 
 async def test_device_failure_everywhere_fails_the_update(
@@ -307,8 +395,35 @@ async def test_device_failure_everywhere_fails_the_update(
     assert hass.states.get(eid(hass, "sensor", "room_temp")).state == STATE_UNAVAILABLE
 
 
+async def test_block_result_at_retry_time_reflects_single_reads(
+    hass: HomeAssistant, server: FakeModbusServer, clock: Mock
+) -> None:
+    """Scheitert der ganze Block (#3), liest die Wiederholung nur einzeln: „registerweise"."""
+    server.device_failures.update({*range(0x120, 0x125), 0x16})
+    entry = await setup_modbus(hass, server)
+    coordinator = entry.runtime_data
+    assert coordinator.last_update_success
+
+    def results() -> dict[str, str]:
+        return {b["address"]: b["result"] for b in coordinator.block_report() if b["type"] == "input"}
+
+    assert results()["0x0120"] == results()["0x0016"] == "Exception 4"
+
+    server.reads.clear()
+    await coordinator.async_refresh()
+    assert results()["0x0120"] == results()["0x0016"] == "pausiert"
+    assert input_reads(server, 0x16, 0x16) == input_reads(server, 0x120, 0x124) == []
+
+    clock.monotonic.return_value += DEVICE_FAILURE_RETRY_S
+    await coordinator.async_refresh()
+    assert input_reads(server, 0x120, 0x124) == [(4, address, 1) for address in range(0x120, 0x125)]
+    assert input_reads(server, 0x16, 0x16) == [(4, 0x16, 1)]
+    assert results()["0x0120"] == results()["0x0016"] == "registerweise"
+    assert coordinator.last_update_success
+
+
 async def test_device_failure_survives_total_failure_without_second_warning(
-    hass: HomeAssistant, server: FakeModbusServer, caplog: pytest.LogCaptureFixture
+    hass: HomeAssistant, server: FakeModbusServer, clock: Mock, caplog: pytest.LogCaptureFixture
 ) -> None:
     """Scheitert 0x121 vor, während und nach einem Totalausfall, bleibt es bei einer Warnung."""
     server.device_failures.add(0x121)
@@ -316,8 +431,11 @@ async def test_device_failure_survives_total_failure_without_second_warning(
     coordinator = entry.runtime_data
     assert caplog.text.count(DEVICE_FAILURE_WARNING) == 1
 
+    # Das pausierte 0x121 wird nicht gelesen und zählt nicht als Antwort.
     server.device_failures.update(server.input, server.holding)
+    server.requests.clear()
     await coordinator.async_refresh()
+    assert (1, 4, 0x121) not in server.requests
     assert not coordinator.last_update_success
 
     server.device_failures = {0x121}
@@ -537,7 +655,20 @@ async def test_modbus_diagnostics_report_each_read_block(
     await entry.runtime_data.async_refresh()
     diag = await async_get_config_entry_diagnostics(hass, entry)
     assert results(diag)["0x001A"] == "ausgelassen"
+    assert results(diag)["0x0120"] == "in Teilblöcken"
+
+    # Lehnt die Anlage einen Teilblock ab, wird er registerweise nachgelesen;
+    # ein Block, dessen einziges Register pausiert, wird gar nicht gelesen.
+    server.device_failures.update({0x123, 0x16})
+    await entry.runtime_data.async_refresh()
+    diag = await async_get_config_entry_diagnostics(hass, entry)
     assert results(diag)["0x0120"] == "registerweise"
+    assert results(diag)["0x0016"] == "Exception 4"
+
+    await entry.runtime_data.async_refresh()
+    diag = await async_get_config_entry_diagnostics(hass, entry)
+    assert results(diag)["0x0120"] == "in Teilblöcken"
+    assert results(diag)["0x0016"] == "pausiert"
 
 
 async def test_rejected_block_is_read_per_register(
